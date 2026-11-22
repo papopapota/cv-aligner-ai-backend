@@ -59,5 +59,20 @@ services:
       aws --endpoint-url=http://localstack:4566 s3 mb s3://${S3_BUCKET:-cv-aligner-cvs}
       "
 
+  chroma:
+    image: chromadb/chroma:1.5.9
+    container_name: cv-aligner-chroma
+    restart: unless-stopped
+    ports:
+      - "${CHROMA_PORT:-8000}:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8000'"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   postgres_data_v18:
+  chroma_data:
