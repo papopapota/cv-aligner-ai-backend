@@ -105,14 +105,14 @@ Los CVs se guardan en S3 (o LocalStack en desarrollo). La app verifica/crea el b
 
 ### Levantar PostgreSQL y LocalStack con Docker Compose
 
-El `compose.yaml` levanta PostgreSQL, LocalStack (servicio S3) y un contenedor de inicialización que crea el bucket. Usa las variables `DB_*` y `S3_*` del `.env`:
+El `compose.yaml` levanta PostgreSQL, LocalStack (servicio S3), Chroma (vector store del RAG) y un contenedor de inicialización que crea el bucket. Usa las variables `DB_*`, `S3_*` y `CHROMA_*` del `.env`:
 
 ```bash
-docker compose up -d db localstack
+docker compose up -d db localstack chroma
 docker compose ps
 ```
 
-Espera a que `db` y `localstack` aparezcan como `healthy` antes de aplicar las migraciones o subir CVs. Para detenerlo:
+Espera a que `db`, `localstack` y `chroma` aparezcan como `healthy` antes de aplicar las migraciones o subir CVs. Para detenerlo:
 
 ```bash
 docker compose down
@@ -163,6 +163,20 @@ El corpus TF-IDF es la pareja `[CV, oferta]`, con `idf(w) = log((1 + N) / (1 + d
 | `MATCH_EMBEDDING_MODEL` | Modelo de embeddings (default `text-embedding-3-small`). |
 
 Los pesos deben sumar 1. Antes de generar embeddings y calcular TF-IDF se ofuscan datos personales y atributos demográficos (edad, email, teléfono, nacionalidad, foto, etc.). Los desgloses `original_per_dimension` y `optimized_per_dimension` siguen siendo un diagnóstico con similitud coseno por dimensión y no influyen en el IC. Se puntúan todas las dimensiones no vacías de la oferta; si el CV no aporta texto para una de ellas, recibe `0.0`. Esto incluye `education` y `certifications` cuando la oferta las pide.
+
+## RAG (Chroma)
+
+El orquestador incluye un nodo `indexer` que, en paralelo con la extracción, sube a Chroma el CV y la oferta (ambos sanitizados con `sanitize_report_text`, igual que antes de calcular el IC). Después, el agente redactor recupera los fragmentos más cercanos usando la oferta como query y los añade al prompt como `RAG context` tanto en el primer intento como en los reintentos.
+
+`ChromaVectorStoreAdapter` usa `chromadb.AsyncHttpClient` contra el servidor de `compose.yaml` y reutiliza el mismo modelo de embeddings que el scorer (`MATCH_EMBEDDING_MODEL`). Los IDs de los documentos son deterministas (SHA-256 del texto sanitizado), así que reindexar no duplica entradas. Si Chroma o el proveedor de embeddings fallan, se registra un warning y la optimización continúa sin contexto RAG (comportamiento *best-effort*, igual que el bucket S3).
+
+| Variable | Uso |
+| --- | --- |
+| `CHROMA_HOST` | Host del servidor Chroma (default `localhost`; dentro de Docker, `chroma`). |
+| `CHROMA_PORT` | Puerto HTTP (default `8000`). |
+| `CHROMA_COLLECTION` | Colección donde se indexan CV y ofertas (default `cv-aligner-rag`). |
+| `CHROMA_SSL` | Usa TLS contra Chroma (`false` en desarrollo). |
+| `CHROMA_TOP_K` | Número de fragmentos recuperados para el writer (default `3`). |
 
 ## Endpoints
 
@@ -440,7 +454,7 @@ src/
         └── out/                   # Implementaciones de los puertos de salida (SDK openai, LangGraph, parsers, scorer)
 ```
 
-`ports/out/` incluye `DocumentExporterPort` (y `VectorStorePort`), pero aún **no tienen adaptador** en `adapters/out/` ni cableado en `composition.py`: son parte de la arquitectura objetivo.
+`ports/out/` incluye `DocumentExporterPort`, que aún **no tiene adaptador** en `adapters/out/` ni cableado en `composition.py`: es parte de la arquitectura objetivo. `VectorStorePort`, en cambio, ya tiene `ChromaVectorStoreAdapter` y está cableado en `composition.py` (ver sección "RAG").
 
 `ports/inbound/` no se llama `ports/in/` porque `in` es una palabra reservada en Python y no se puede importar de forma estática.
 
