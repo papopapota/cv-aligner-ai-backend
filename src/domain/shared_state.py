@@ -15,6 +15,7 @@ class SharedState:
     baseline_match: CompatibilityScore | None = None
     optimized_match: CompatibilityScore | None = None
     gap_analysis: str = ""
+    rag_context: str = ""
     optimized_text: str = ""
     optimized_sections: CVSections = field(default_factory=CVSections)
     original_variance_score: float = 1.0

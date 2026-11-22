@@ -7,6 +7,7 @@ import pytest
 
 from src.application.ports.out.llm_agent_port import AgentRole
 from src.application.ports.out.match_scorer_port import MatchScorerPort
+from src.application.ports.out.vector_store_port import VectorStorePort
 from src.domain.audit_rules import MAX_VARIANCE_THRESHOLD, MAX_WRITER_ATTEMPTS
 from src.domain.candidate_cv import CandidateCV
 from src.domain.compatibility_score import CompatibilityScore
@@ -96,6 +97,25 @@ def _score(
         ic=ic,
         per_dimension=per_dimension or {},
     )
+
+
+class _FakeVectorStore(VectorStorePort):
+    def __init__(self, documents: list[str] | None = None, *, fails: bool = False) -> None:
+        self.documents = documents or []
+        self.fails = fails
+        self.indexed: list[list[str]] = []
+        self.queries: list[tuple[str, int]] = []
+
+    async def upsert(self, documents: list[str]) -> None:
+        if self.fails:
+            raise RuntimeError("chroma unavailable")
+        self.indexed.append(list(documents))
+
+    async def retrieve(self, query: str, limit: int) -> list[str]:
+        if self.fails:
+            raise RuntimeError("chroma unavailable")
+        self.queries.append((query, limit))
+        return self.documents[:limit]
 
 
 class _FakeMatchScorer(MatchScorerPort):
@@ -192,6 +212,42 @@ async def test_the_writer_retry_receives_the_previous_cv_and_audit_reason() -> N
     assert len(writer_prompts) == 2
     assert _WRITER_TEXT in writer_prompts[1]
     assert "VARIANCE SCORE: 0.9" in writer_prompts[1]
+
+
+async def test_indexes_cv_and_job_and_injects_rag_context_into_the_writer() -> None:
+    prompts: list[tuple[AgentRole, str]] = []
+
+    class _Recorder(StubLLMAgentAdapter):
+        async def complete(self, role: AgentRole, prompt: str) -> str:
+            prompts.append((role, prompt))
+            return await super().complete(role, prompt)
+
+    vector_store = _FakeVectorStore(["contexto relevante para el writer"])
+    orchestrator = LangGraphOrchestratorAdapter(
+        _Recorder(variance_score=0.1),
+        vector_store=vector_store,
+        rag_top_k=1,
+    )
+
+    await orchestrator.optimize(_candidate(), _job_description())
+
+    assert vector_store.indexed == [[_CV_TEXT, _JOB_TEXT]]
+    assert vector_store.queries == [(_JOB_TEXT, 1)]
+    writer_prompts = [prompt for role, prompt in prompts if role is AgentRole.WRITER]
+    assert writer_prompts
+    assert all("RAG context:\ncontexto relevante para el writer" in p for p in writer_prompts)
+
+
+async def test_rag_failures_do_not_break_the_optimization() -> None:
+    vector_store = _FakeVectorStore(fails=True)
+
+    optimized = await LangGraphOrchestratorAdapter(
+        StubLLMAgentAdapter(variance_score=0.1),
+        vector_store=vector_store,
+    ).optimize(_candidate(), _job_description())
+
+    assert optimized.writer_attempts == 1
+    assert optimized.content
 
 
 async def test_runs_the_nodes_with_the_expected_dependencies() -> None:

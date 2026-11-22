@@ -21,6 +21,7 @@ from src.application.ports.inbound.upload_cv_use_case import UploadCVUseCase
 from src.application.ports.out.cv_repository_port import CVRepositoryPort
 from src.application.ports.out.file_storage_port import FileStoragePort
 from src.application.ports.out.llm_agent_port import LLMAgentPort
+from src.application.ports.out.vector_store_port import VectorStorePort
 from src.application.ports.out.workflow_orchestrator_port import (
     WorkflowOrchestratorPort,
 )
@@ -33,6 +34,9 @@ from src.application.services.extract_job_description_service import (
 )
 from src.application.services.optimize_cv_service import OptimizeCVService
 from src.application.services.upload_cv_service import UploadCVService
+from src.infrastructure.adapters.out.chroma_vector_store_adapter import (
+    ChromaVectorStoreAdapter,
+)
 from src.infrastructure.adapters.out.document_parser_adapter import (
     DocumentParserAdapter,
 )
@@ -62,6 +66,7 @@ from src.infrastructure.config import (
     LLMSettings,
     MatchScoringSettings,
     S3Settings,
+    VectorStoreSettings,
 )
 from src.infrastructure.database import async_session_factory
 
@@ -105,6 +110,18 @@ def build_llm_agent() -> LLMAgentPort:
     )
 
 
+@lru_cache(maxsize=1)
+def build_vector_store() -> VectorStorePort:
+    embedding_client = OpenAIEmbeddingClient(
+        client=_build_openai_client(),
+        model=MatchScoringSettings().embedding_model,
+    )
+    return ChromaVectorStoreAdapter(
+        embedding_client=embedding_client,
+        settings=VectorStoreSettings(),
+    )
+
+
 def build_orchestrator() -> WorkflowOrchestratorPort:
     settings = LLMSettings()
     audit_settings = AuditSettings()
@@ -116,6 +133,7 @@ def build_orchestrator() -> WorkflowOrchestratorPort:
         max_tokens_by_role=settings.max_tokens_by_role(),
     )
     match_settings = MatchScoringSettings()
+    vector_store_settings = VectorStoreSettings()
     embedding_client = OpenAIEmbeddingClient(
         client=client,
         model=match_settings.embedding_model,
@@ -129,6 +147,8 @@ def build_orchestrator() -> WorkflowOrchestratorPort:
         match_scorer=match_scorer,
         ic_target=match_settings.target_ic,
         variance_threshold=audit_settings.variance_threshold,
+        vector_store=build_vector_store(),
+        rag_top_k=vector_store_settings.top_k,
     )
 
 

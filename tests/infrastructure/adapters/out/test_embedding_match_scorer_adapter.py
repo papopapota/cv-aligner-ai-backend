@@ -3,10 +3,10 @@ from collections.abc import Sequence
 import pytest
 
 from src.domain.compatibility_score import CompatibilityScore
+from src.domain.text_cleaning import sanitize_report_text
 from src.infrastructure.adapters.out.embedding_match_scorer_adapter import (
     EmbeddingMatchScorerAdapter,
     MatchScorerError,
-    sanitize_report_text,
 )
 from src.infrastructure.adapters.out.openai_embedding_client import (
     EmbeddingClientError,

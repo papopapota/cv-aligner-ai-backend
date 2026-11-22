@@ -3,7 +3,10 @@ import pytest
 import src.composition as composition
 from src.application.ports.out.llm_agent_port import LLMAgentPort
 from src.application.services.optimize_cv_service import OptimizeCVService
-from src.composition import build_optimize_cv_use_case
+from src.composition import build_optimize_cv_use_case, build_vector_store
+from src.infrastructure.adapters.out.chroma_vector_store_adapter import (
+    ChromaVectorStoreAdapter,
+)
 from src.infrastructure.adapters.out.langgraph_orchestrator_adapter import (
     LangGraphOrchestratorAdapter,
 )
@@ -101,3 +104,39 @@ def test_build_optimize_use_case_wires_the_ic_target(
     build_optimize_cv_use_case.cache_clear()
 
     assert captured["ic_target"] == 90.0
+
+
+def test_build_optimize_use_case_wires_the_vector_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    build_optimize_cv_use_case.cache_clear()
+    build_vector_store.cache_clear()
+
+    captured: dict[str, object] = {}
+    real_factory = LangGraphOrchestratorAdapter
+
+    def _spy(
+        llm_agent: LLMAgentPort,
+        variance_threshold: float = 0.35,
+        **kwargs: object,
+    ) -> LangGraphOrchestratorAdapter:
+        captured["vector_store"] = kwargs["vector_store"]
+        captured["rag_top_k"] = kwargs["rag_top_k"]
+        return real_factory(
+            llm_agent,
+            variance_threshold=variance_threshold,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    monkeypatch.setattr(
+        composition,
+        "LangGraphOrchestratorAdapter",
+        _spy,
+    )
+
+    composition.build_optimize_cv_use_case()
+    build_optimize_cv_use_case.cache_clear()
+
+    assert isinstance(captured["vector_store"], ChromaVectorStoreAdapter)
+    assert captured["rag_top_k"] == 3

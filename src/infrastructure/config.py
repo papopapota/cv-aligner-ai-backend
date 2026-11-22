@@ -145,6 +145,27 @@ class S3Settings(BaseSettings):
     use_ssl: bool = False
 
 
+class VectorStoreSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="CHROMA_",
+        env_file=".env",
+        extra="ignore",
+    )
+
+    host: str = "localhost"
+    port: int = 8000
+    collection: str = "cv-aligner-rag"
+    ssl: bool = False
+    top_k: int = 3
+
+    @field_validator("port", "top_k")
+    @classmethod
+    def _validate_positive(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("CHROMA_PORT and CHROMA_TOP_K must be positive.")
+        return value
+
+
 class LLMConfigurationError(RuntimeError):
     pass
 

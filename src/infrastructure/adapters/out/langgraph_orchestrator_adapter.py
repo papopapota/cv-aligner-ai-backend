@@ -9,6 +9,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from src.application.ports.out.llm_agent_port import AgentRole, LLMAgentPort
 from src.application.ports.out.match_scorer_port import MatchScorerPort
+from src.application.ports.out.vector_store_port import VectorStorePort
 from src.application.ports.out.workflow_orchestrator_port import (
     WorkflowOrchestratorPort,
 )
@@ -155,11 +156,15 @@ class LangGraphOrchestratorAdapter(WorkflowOrchestratorPort):
         variance_threshold: float = MAX_VARIANCE_THRESHOLD,
         match_scorer: MatchScorerPort | None = None,
         ic_target: float = DEFAULT_IC_TARGET,
+        vector_store: VectorStorePort | None = None,
+        rag_top_k: int = 3,
     ) -> None:
         self._llm_agent = llm_agent
         self._match_scorer = match_scorer
         self._ic_target = ic_target
         self._variance_threshold = variance_threshold
+        self._vector_store = vector_store
+        self._rag_top_k = rag_top_k
         self._graph: CompiledStateGraph[SharedState] = self._build_graph()
 
     async def optimize(
@@ -241,6 +246,7 @@ class LangGraphOrchestratorAdapter(WorkflowOrchestratorPort):
 
     def _build_graph(self) -> CompiledStateGraph[SharedState]:
         graph: StateGraph[SharedState] = StateGraph(SharedState)
+        graph.add_node("indexer", self._indexer)
         graph.add_node("extractor", self._extractor)
         graph.add_node("job_extractor", self._job_extractor)
         graph.add_node("analyzer", self._analyzer)
@@ -249,6 +255,7 @@ class LangGraphOrchestratorAdapter(WorkflowOrchestratorPort):
         graph.add_node("auditor", self._auditor)
         graph.add_node("finalizer", self._finalizer)
 
+        graph.add_edge(START, "indexer")
         graph.add_edge(START, "extractor")
         graph.add_edge(START, "job_extractor")
         graph.add_edge(["extractor", "job_extractor"], "analyzer")
@@ -264,6 +271,17 @@ class LangGraphOrchestratorAdapter(WorkflowOrchestratorPort):
         graph.add_edge("finalizer", END)
 
         return graph.compile()
+
+    async def _indexer(self, state: SharedState) -> dict[str, object]:
+        if self._vector_store is None:
+            return {}
+        try:
+            await self._vector_store.upsert(
+                [state.candidate_cv_text, state.job_description_text]
+            )
+        except Exception as exc:
+            logger.warning("RAG indexing failed: %s", exc)
+        return {}
 
     async def _extractor(self, state: SharedState) -> dict[str, object]:
         profile = await self._llm_agent.complete(
@@ -353,7 +371,18 @@ class LangGraphOrchestratorAdapter(WorkflowOrchestratorPort):
 
     async def _writer(self, state: SharedState) -> dict[str, object]:
         started_at = time.perf_counter()
-        prompt = self._writer_prompt(state)
+        rag_context = ""
+        if self._vector_store is not None:
+            try:
+                documents = await self._vector_store.retrieve(
+                    state.job_description_text,
+                    self._rag_top_k,
+                )
+            except Exception as exc:
+                logger.warning("RAG retrieval failed: %s", exc)
+                documents = []
+            rag_context = "\n".join(documents)
+        prompt = self._writer_prompt(state, rag_context)
         output = await self._llm_agent.complete(
             AgentRole.WRITER,
             prompt,
@@ -369,18 +398,27 @@ class LangGraphOrchestratorAdapter(WorkflowOrchestratorPort):
             "optimized_text": optimized_sections.to_text(),
             "optimized_sections": optimized_sections,
             "writer_attempts": attempt,
+            "rag_context": rag_context,
         }
 
-    def _writer_prompt(self, state: SharedState) -> str:
+    @staticmethod
+    def _rag_prompt_section(rag_context: str) -> str:
+        if not rag_context:
+            return ""
+        return f"RAG context:\n{rag_context}\n"
+
+    def _writer_prompt(self, state: SharedState, rag_context: str = "") -> str:
         schema = (
             "Responde únicamente con un JSON que contenga las llaves "
             "summary, technical_skills, experience, projects, education, "
             "certifications y languages. Cada valor debe ser texto.\n"
         )
+        rag_section = self._rag_prompt_section(rag_context)
         if not state.optimized_text:
             return (
                 f"{schema}"
                 f"Job description:\n{state.job_description_text}\n"
+                f"{rag_section}"
                 f"Gaps:\n{state.gap_analysis}\n"
                 f"CV:\n{state.candidate_cv_text}"
             )
@@ -391,6 +429,7 @@ class LangGraphOrchestratorAdapter(WorkflowOrchestratorPort):
         return (
             f"{schema}"
             f"Job description:\n{state.job_description_text}\n"
+            f"{rag_section}"
             f"Gaps:\n{state.gap_analysis}\n"
             f"Previous optimized CV:\n{state.optimized_text}\n"
             f"Previous optimized sections (JSON):\n{previous_sections}\n"
