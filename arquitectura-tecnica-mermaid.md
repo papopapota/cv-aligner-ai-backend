@@ -25,7 +25,7 @@ flowchart TB
         end
 
         subgraph Domain["NÚCLEO DE DOMINIO"]
-            State["SharedState / Context<br/>(original_variance_score,<br/>optimized_variance_score, IC)"]
+            State["SharedState / Context<br/>(variance factual,<br/>gap score, IC, feedback signature)"]
             AuditRules["Reglas de Auditoría & Umbrales<br/>(IC >= threshold, Filtro Varianza)"]
             Entities["Entidades & Value Objects:<br/>CandidateCV, JobDescription, OptimizedCV,<br/>CompatibilityScore (Ncos, Ntfidf, Neuc, IC)"]
         end
