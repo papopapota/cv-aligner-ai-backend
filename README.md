@@ -45,10 +45,18 @@ Crea `.venv` con la versión de Python de `.python-version`, instala el proyecto
 ## Ejecución
 
 ```bash
-uv run uvicorn src.main:app --reload
+uv run uvicorn src.main:app --reload --log-config src/infrastructure/logging_config.json
 ```
 
 La app queda disponible en `http://127.0.0.1:8000`, con la documentación interactiva en `/docs`.
+
+Los logs incluyen fecha y hora UTC con segundos y un `request_id` con UUID v4 compartido por todas las líneas de una petición, por ejemplo:
+
+```text
+2026-11-24 15:30:45 UTC [request_id=8c2f4d24-8f7a-4d9e-9f1c-2f3a4b5c6d7e] INFO src.main: mensaje
+```
+
+El UUID se genera por petición y no se devuelve en la respuesta HTTP.
 
 ```bash
 curl http://127.0.0.1:8000/health
@@ -84,9 +92,9 @@ Copia `.env.example` a `.env` (el `.env` no se commitea):
 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | Vida del refresh token en días (7 por defecto). |
 | `CORS_ORIGINS` | Orígenes permitidos, separados por coma (`http://localhost:3000,http://127.0.0.1:3000` por defecto). |
 
-El adaptador (`OpenAILLMAgentAdapter`) envía mensajes `system` por rol (extractor/analyzer/writer/auditor) con temperatura distinta por rol. El auditor evalúa tanto el CV original como el optimizado y responde JSON `{"variance_score": …}`; si no, el grafo intenta parsear el primer número del texto como fallback. El primer score se calcula una sola vez en paralelo con las fases de extracción y análisis, y el segundo se recalcula en cada intento del auditor.
+El adaptador (`OpenAILLMAgentAdapter`) envía mensajes `system` por rol (extractor/analyzer/writer/auditor) con temperatura distinta por rol. El auditor evalúa tanto el CV original como el optimizado y responde JSON con `factual_drift_score` (invenciones frente al original) y `gap_score` (carencias frente a la oferta), además de `reason`, `reason_items`, `missing_evidenced` y `missing_not_evidenced`. El primero se calcula una sola vez en paralelo con las fases de extracción y análisis; el segundo se recalcula en cada intento. Si el modelo devuelve texto libre, el grafo usa el primer número como fallback para ambas señales.
 
-En cada reintento el writer recibe el CV optimizado anterior y el motivo (`reason`) del auditor para corregir las carencias señaladas. El adaptador registra por log el `variance_score` y el `reason` de cada intento (nivel INFO/WARNING) para diagnosticar por qué no converge.
+`optimized_variance_score` expone la deriva factual y `optimized_gap_score` las carencias. En cada reintento el writer recibe el CV optimizado anterior, el desglose de IC, las variaciones por dimensión y el feedback estructurado del auditor. Solo se reintenta si el feedback cambia; el adaptador registra por log varianza, gap, motivo de reintento y firma del feedback (nivel INFO/WARNING) para diagnosticar la convergencia.
 
 ## Base de datos, migraciones y almacenamiento
 
@@ -141,7 +149,7 @@ uv run alembic stamp head
 
 ## Scoring cuantitativo (IC)
 
-El `EmbeddingMatchScorerAdapter` calcula el Índice de Compatibilidad (IC) entre candidato y oferta. Está **cableado en `composition.py`**: reutiliza el mismo cliente OpenAI para embeddings y delega las métricas al dominio (`compatibility_metrics.py` y `tfidf.py`). El orquestador extrae las subdimensiones (`SemanticProfile`) del candidato y de la oferta, calcula el baseline de IC, re-verifica el CV optimizado y condiciona la aprobación a `ic >= MATCH_TARGET_IC` **y** al umbral de varianza. La extracción del CV y de la oferta arranca en paralelo, y los embeddings globales y por dimensión se agrupan en una sola petición. Si tras `MAX_WRITER_ATTEMPTS` no convergen ambos gates, se devuelve la mejor versión de IC con su **gap report** (best-effort).
+El `EmbeddingMatchScorerAdapter` calcula el Índice de Compatibilidad (IC) entre candidato y oferta. Está **cableado en `composition.py`**: reutiliza el mismo cliente OpenAI para embeddings y delega las métricas al dominio (`compatibility_metrics.py` y `tfidf.py`). El orquestador extrae las subdimensiones (`SemanticProfile`) del candidato y de la oferta, calcula el baseline de IC, re-verifica el CV optimizado y condiciona la aprobación a `ic >= MATCH_TARGET_IC` **y** al umbral de deriva factual. La extracción del CV y de la oferta arranca en paralelo, y los embeddings globales y por dimensión se agrupan en una sola petición. Si tras `MAX_WRITER_ATTEMPTS` no convergen ambos gates, se devuelve la mejor versión priorizando aprobación, menor deriva, menor gap y mayor IC, con su **gap report** (best-effort).
 
 Fórmula implementada:
 
@@ -149,20 +157,20 @@ Fórmula implementada:
 Ncos   = similitud coseno de embeddings, clampada a [0, 1]
 Ntfidf = suma de TF-IDF de los términos compartidos / suma de TF-IDF de la oferta
 Neuc   = 1 - (distancia euclidiana de vectores unitarios / 2)
-IC     = 100 * (0.50 * Ncos + 0.30 * Ntfidf + 0.20 * Neuc)
+IC     = 100 * (0.60 * Ncos + 0.35 * Ntfidf + 0.05 * Neuc)
 ```
 
-El corpus TF-IDF es la pareja `[CV, oferta]`, con `idf(w) = log((1 + N) / (1 + df(w))) + 1`. Si la oferta no tiene tokens válidos, `Ntfidf = 0`. Los vectores se normalizan L2 antes de calcular `Neuc`, con `dmax = 2`; los vectores nulos y los textos vacíos producen métricas `0`.
+El corpus TF-IDF es la pareja `[CV, oferta]`, con `idf(w) = log((1 + N) / (1 + df(w))) + 1`. La tokenización elimina stopwords ES/EN, pliega acentos y normaliza sinónimos habituales (`js` → `javascript`, `postgres` → `postgresql`, `k8s` → `kubernetes`). Cuando la oferta tiene secciones explícitas, `Ntfidf` usa solo requisitos/responsabilidades y descarta beneficios/salario. Si la oferta no tiene tokens válidos, `Ntfidf = 0`. Los vectores se normalizan L2 antes de calcular `Neuc`, con `dmax = 2`; los vectores nulos y los textos vacíos producen métricas `0`.
 
 | Variable | Uso |
 | --- | --- |
-| `MATCH_TARGET_IC` | Umbral de aprobación del IC, escala `0..100` (default `85`). |
-| `MATCH_WEIGHT_NCOS` | Peso de `Ncos` (default `0.50`). |
-| `MATCH_WEIGHT_NTFIDF` | Peso de `Ntfidf` (default `0.30`). |
-| `MATCH_WEIGHT_NEUC` | Peso de `Neuc` (default `0.20`). |
+| `MATCH_TARGET_IC` | Umbral de aprobación del IC, escala `0..100` (default `65`). |
+| `MATCH_WEIGHT_NCOS` | Peso de `Ncos` (default `0.60`). |
+| `MATCH_WEIGHT_NTFIDF` | Peso de `Ntfidf` (default `0.35`). |
+| `MATCH_WEIGHT_NEUC` | Peso de `Neuc` (default `0.05`). |
 | `MATCH_EMBEDDING_MODEL` | Modelo de embeddings (default `text-embedding-3-small`). |
 
-Los pesos deben sumar 1. Antes de generar embeddings y calcular TF-IDF se ofuscan datos personales y atributos demográficos (edad, email, teléfono, nacionalidad, foto, etc.). Los desgloses `original_per_dimension` y `optimized_per_dimension` siguen siendo un diagnóstico con similitud coseno por dimensión y no influyen en el IC. Se puntúan todas las dimensiones no vacías de la oferta; si el CV no aporta texto para una de ellas, recibe `0.0`. Esto incluye `education` y `certifications` cuando la oferta las pide.
+Los pesos deben sumar 1. Antes de generar embeddings y calcular TF-IDF se ofuscan datos personales y atributos demográficos (email, teléfono, fecha de nacimiento, "X años de edad", nacionalidad, foto, etc.); \"5 años de experiencia\" se conserva. Los desgloses `original_per_dimension` y `optimized_per_dimension` siguen siendo un diagnóstico con similitud coseno por dimensión y no influyen en el IC. Se puntúan todas las dimensiones no vacías de la oferta; si el CV no aporta texto para una de ellas, recibe `0.0`. Esto incluye `education`, `certifications` y `projects` cuando la oferta las pide.
 
 ## RAG (Chroma)
 
@@ -406,12 +414,14 @@ También se acepta el alias `job_description_text`. La respuesta incluye la cabe
     "certifications": "…",
     "languages": "…"
   },
-  "original_variance_score": 0.72,
-  "optimized_variance_score": 0.12,
+  "original_variance_score": 0.0,
+  "optimized_variance_score": 0.02,
+  "original_gap_score": 0.72,
+  "optimized_gap_score": 0.31,
   "writer_attempts": 2,
   "is_within_threshold": true,
   "original_ic": 61.0,
-  "optimized_ic": 89.5,
+  "optimized_ic": 68.5,
   "original_per_dimension": {"technical_skills": 0.3},
   "optimized_per_dimension": {"technical_skills": 0.9},
   "gap_report": "",
