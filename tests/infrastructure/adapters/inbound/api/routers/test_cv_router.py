@@ -447,6 +447,8 @@ async def test_optimize_returns_the_optimized_cv(
     )
     assert body["original_variance_score"] == 0.8
     assert body["optimized_variance_score"] == 0.1
+    assert body["original_gap_score"] == 0.0
+    assert body["optimized_gap_score"] == 0.0
     assert body["writer_attempts"] == 1
     assert body["is_within_threshold"] is True
     assert body["personal_info"]["full_name"] == "Ana Developer"
