@@ -1,0 +1,25 @@
+🚀 ¡Buscamos un Desarrollador Backend Junior Node.js / AWS !
+Funciones Del Puesto
+
+Gestionar librerías a través de package.json.
+Administrar infraestructura local y conocer los fundamentos de infraestructura en la nube (AWS).
+Implementación de las tareas del backlog.
+Ejecución de las pruebas unitarias.
+Resolución de errores identificados durante la iteración.
+Documentación simple de los programas que va generando.
+Comunicación efectiva en el equipo.
+
+Requisitos
+
+Egresado universitario o técnico de Ingeniería de Sistemas, Informática o carreras afines.
+Experiencia de 1 a 2 años en desarrollo Backend.
+Conocimientos en diseño, desarrollo y consumo de APIs REST, manejo de mensajes en formato JSON
+Experiencia en desarrollo de servicios backend utilizando Node.js con frameworks como Express.js y/o NestJS.
+Conocimientos en desarrollo y despliegue de servicios en AWS (servicios básicos como EC2, S3, Lambda u otros según el proyecto).
+Competencia en administrar el código con git: versionar, ramas, integrar commits a una rama a través de Pull Request.
+Competencia técnica en diseño, creación y ejecución de pruebas unitarias de los componentes creados.
+Competencia técnica en desarrollo de servicios con BBDD Oracle
+Competencia técnica del Marco de trabajo Ágil y Mindset Ágil.
+Saber hablar y escribir en ingles
+
+ideal tener el certificado AWS cloud practioner
