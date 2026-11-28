@@ -8,7 +8,7 @@ _SANITIZERS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[\w.+-]+@[\w.-]+\.\w{2,}\b"), "[ocultado]"),
     (
         re.compile(
-            r"\b\d{1,2}\s*(?:a[ñn]os(?:\s+de\s+edad)?|years(?:\s+old)?)\b",
+            r"\b\d{1,2}\s*(?:a[ñn]os(?:\s+de\s+edad)?(?!\s+de\s+experiencia)|years?\s+old)\b",
             re.IGNORECASE,
         ),
         "[ocultado]",
