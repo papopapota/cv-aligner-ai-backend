@@ -181,6 +181,7 @@ async def test_extractor_prompt_demands_a_strict_json_profile() -> None:
         "summary",
         "technical_skills",
         "experience",
+        "projects",
         "education",
         "certifications",
         "languages",
@@ -188,3 +189,28 @@ async def test_extractor_prompt_demands_a_strict_json_profile() -> None:
         assert f'"{key}"' in system
     assert "ÚNICAMENTE con un JSON" in system
     assert "género" in system and "fotografía" in system
+
+
+async def test_auditor_prompt_separates_factual_drift_from_gap() -> None:
+    adapter, captured = _build_adapter(
+        lambda request: httpx2.Response(
+            200,
+            json=_completion_response("answer"),
+        )
+    )
+
+    await adapter.complete(AgentRole.AUDITOR, "input text")
+
+    system = json.loads(captured[0].content)["messages"][0]["content"]
+    for key in (
+        "factual_drift_score",
+        "gap_score",
+        "reason",
+        "reason_items",
+        "missing_evidenced",
+        "missing_not_evidenced",
+        "unsupported_claims",
+        "unbridgeable_gaps",
+    ):
+        assert f'"{key}"' in system
+    assert "No pidas al writer que cubra unbridgeable_gaps" in system

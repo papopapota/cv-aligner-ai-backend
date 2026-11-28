@@ -25,3 +25,6 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+
+weight-tuning-report.json
+weight-tuning-report.md

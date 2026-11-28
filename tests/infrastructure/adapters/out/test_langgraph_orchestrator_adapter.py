@@ -1,12 +1,13 @@
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import pytest
 
 from src.application.ports.out.llm_agent_port import AgentRole
 from src.application.ports.out.match_scorer_port import MatchScorerPort
+from src.application.ports.out.vector_store_port import VectorStorePort
 from src.domain.audit_rules import MAX_VARIANCE_THRESHOLD, MAX_WRITER_ATTEMPTS
 from src.domain.candidate_cv import CandidateCV
 from src.domain.compatibility_score import CompatibilityScore
@@ -15,11 +16,16 @@ from src.domain.errors import InvalidUploadError
 from src.domain.job_description import JobDescription
 from src.domain.semantic_profile import SemanticProfile
 from src.domain.shared_state import SharedState
+from src.domain.text_cleaning import sanitize_report_text
 from src.domain.uploaded_file_metadata import UploadedFileMetadata
+from src.domain.vector_document import VectorDocument, VectorFilters
 from src.infrastructure.adapters.out.langgraph_orchestrator_adapter import (
     LangGraphOrchestratorAdapter,
+    _is_better_version,
     parse_audit_reason,
+    parse_audit_result,
     parse_cv_sections,
+    parse_gap_score,
     parse_semantic_profile,
     parse_variance_score,
 )
@@ -69,6 +75,22 @@ def _job_description() -> JobDescription:
     )
 
 
+def _rag_doc(
+    text: str,
+    *,
+    doc_type: str = "cv",
+    section: str = "experience",
+    category: str = "",
+) -> VectorDocument:
+    return VectorDocument(
+        text=text,
+        doc_type=doc_type,  # type: ignore[arg-type]
+        owner_id="",
+        section=section,
+        category=category,
+    )
+
+
 def _orchestrator(
     variance_score: float = 0.1,
     variance_score_on_first_attempt: float | None = None,
@@ -96,6 +118,51 @@ def _score(
         ic=ic,
         per_dimension=per_dimension or {},
     )
+
+
+class _FakeVectorStore(VectorStorePort):
+    def __init__(
+        self,
+        documents: Sequence[VectorDocument] | None = None,
+        *,
+        fails: bool = False,
+    ) -> None:
+        self.documents = list(documents or [])
+        self.fails = fails
+        self.indexed: list[list[VectorDocument]] = []
+        self.queries: list[tuple[str, int, VectorFilters | None]] = []
+
+    async def upsert(self, documents: Sequence[VectorDocument]) -> None:
+        if self.fails:
+            raise RuntimeError("chroma unavailable")
+        self.indexed.append(list(documents))
+
+    async def retrieve(
+        self,
+        query: str,
+        limit: int,
+        filters: VectorFilters | None = None,
+    ) -> list[VectorDocument]:
+        if self.fails:
+            raise RuntimeError("chroma unavailable")
+        self.queries.append((query, limit, filters))
+        matches = [
+            document
+            for document in self.documents
+            if filters is None
+            or (
+                (
+                    filters.doc_type is None
+                    or document.doc_type == filters.doc_type
+                )
+                and (
+                    not filters.owner_id
+                    or not document.owner_id
+                    or document.owner_id == filters.owner_id
+                )
+            )
+        ]
+        return matches[:limit]
 
 
 class _FakeMatchScorer(MatchScorerPort):
@@ -126,6 +193,8 @@ async def test_runs_the_whole_graph_and_approves_a_low_variance() -> None:
 
     assert optimized.original_variance_score == 0.8
     assert optimized.optimized_variance_score == 0.1
+    assert optimized.original_gap_score == 0.7
+    assert optimized.optimized_gap_score == 0.7
     assert optimized.writer_attempts == 1
     assert optimized.is_within_threshold()
     assert optimized.content
@@ -153,15 +222,32 @@ async def test_retries_the_writer_once_when_the_variance_is_high() -> None:
 
 
 async def test_stops_retrying_at_the_attempt_cap() -> None:
-    optimized = await _orchestrator(variance_score=0.9).optimize(
-        _candidate(),
-        _job_description(),
-    )
+    optimized = await LangGraphOrchestratorAdapter(
+        StubLLMAgentAdapter(
+            variance_score=0.9,
+            audit_reasons=["first reason", "second reason", "third reason"],
+        )
+    ).optimize(_candidate(), _job_description())
 
     assert optimized.writer_attempts == MAX_WRITER_ATTEMPTS
     assert optimized.original_variance_score == 0.8
     assert optimized.optimized_variance_score == 0.9
     assert not optimized.is_within_threshold()
+
+
+async def test_stops_retrying_when_the_auditor_feedback_does_not_change() -> None:
+    scorer = _FakeMatchScorer(
+        [_score(90.0), _score(40.0), _score(40.0), _score(40.0)]
+    )
+    orchestrator = LangGraphOrchestratorAdapter(
+        StubLLMAgentAdapter(variance_score=0.1),
+        match_scorer=scorer,
+    )
+
+    optimized = await orchestrator.optimize(_candidate(), _job_description())
+
+    assert optimized.writer_attempts == 2
+    assert optimized.optimized_variance_score == 0.1
 
 
 async def test_approves_with_a_more_permissive_threshold() -> None:
@@ -194,6 +280,67 @@ async def test_the_writer_retry_receives_the_previous_cv_and_audit_reason() -> N
     assert "VARIANCE SCORE: 0.9" in writer_prompts[1]
 
 
+async def test_indexes_cv_and_job_and_injects_rag_context_into_the_writer() -> None:
+    prompts: list[tuple[AgentRole, str]] = []
+
+    class _Recorder(StubLLMAgentAdapter):
+        async def complete(self, role: AgentRole, prompt: str) -> str:
+            prompts.append((role, prompt))
+            return await super().complete(role, prompt)
+
+    vector_store = _FakeVectorStore(
+        [_rag_doc("contexto relevante para el writer")]
+    )
+    orchestrator = LangGraphOrchestratorAdapter(
+        _Recorder(variance_score=0.1),
+        vector_store=vector_store,
+        rag_top_k=1,
+    )
+
+    await orchestrator.optimize(_candidate(), _job_description())
+
+    assert len(vector_store.indexed) == 1
+    indexed = vector_store.indexed[0]
+    assert [document.doc_type for document in indexed] == [
+        "cv",
+        "job_description",
+    ]
+    assert [document.section or document.category for document in indexed] == [
+        "summary",
+        "summary",
+    ]
+    assert all(document.owner_id for document in indexed)
+    assert len(vector_store.queries) == 4
+    assert [(query, limit) for query, limit, _ in vector_store.queries[:2]] == [
+        (_GAP_TEXT, 1),
+        (_JOB_TEXT, 1),
+    ]
+    assert vector_store.queries[2][1] == 1
+    assert vector_store.queries[3][1] == 1
+    assert vector_store.queries[0][2] == VectorFilters(
+        doc_type="cv", owner_id=vector_store.indexed[0][0].owner_id
+    )
+    writer_prompts = [prompt for role, prompt in prompts if role is AgentRole.WRITER]
+    assert writer_prompts
+    assert all(
+        "RAG context:\n[cv:experience] contexto relevante para el writer"
+        in prompt
+        for prompt in writer_prompts
+    )
+
+
+async def test_rag_failures_do_not_break_the_optimization() -> None:
+    vector_store = _FakeVectorStore(fails=True)
+
+    optimized = await LangGraphOrchestratorAdapter(
+        StubLLMAgentAdapter(variance_score=0.1),
+        vector_store=vector_store,
+    ).optimize(_candidate(), _job_description())
+
+    assert optimized.writer_attempts == 1
+    assert optimized.content
+
+
 async def test_runs_the_nodes_with_the_expected_dependencies() -> None:
     calls: list[tuple[AgentRole, str]] = []
 
@@ -217,7 +364,11 @@ async def test_runs_the_nodes_with_the_expected_dependencies() -> None:
     original_auditor = next(
         (role, prompt)
         for role, prompt in calls
-        if role is AgentRole.AUDITOR and "Original CV:" in prompt
+        if (
+            role is AgentRole.AUDITOR
+            and "Original CV:" in prompt
+            and "Optimized CV:" not in prompt
+        )
     )
     writer = next(
         (role, prompt) for role, prompt in calls if role is AgentRole.WRITER
@@ -287,7 +438,9 @@ async def test_the_original_audit_does_not_block_the_writer() -> None:
     class _Concurrent(StubLLMAgentAdapter):
         async def complete(self, role: AgentRole, prompt: str) -> str:
             is_original_audit = (
-                role is AgentRole.AUDITOR and "Original CV:" in prompt
+                role is AgentRole.AUDITOR
+                and "Original CV:" in prompt
+                and "Optimized CV:" not in prompt
             )
             if is_original_audit or role is AgentRole.WRITER:
                 await asyncio.wait_for(barrier.wait(), timeout=2)
@@ -351,7 +504,11 @@ async def test_the_original_cv_is_audited_once_before_writing() -> None:
     original_audits = [
         prompt
         for role, prompt in calls
-        if role is AgentRole.AUDITOR and "Original CV:" in prompt
+        if (
+            role is AgentRole.AUDITOR
+            and "Original CV:" in prompt
+            and "Optimized CV:" not in prompt
+        )
     ]
     optimized_audits = [
         prompt
@@ -399,14 +556,148 @@ def test_rejects_an_audit_without_any_numeric_score() -> None:
         parse_variance_score("I cannot tell")
 
 
+def test_does_not_use_the_gap_as_factual_drift() -> None:
+    audit = '{"gap_score": 0.05, "reason": "sin carencias"}'
+
+    assert parse_gap_score(audit) == 0.05
+    assert parse_variance_score(audit) == 1.0
+
+
+def test_ignores_boolean_scores() -> None:
+    audit = '{"factual_drift_score": true, "gap_score": 0.4}'
+
+    assert parse_variance_score(audit) == 1.0
+    assert parse_gap_score(audit) == 0.4
+
+
 def test_parses_the_reason_from_a_json_audit() -> None:
     audit = '{"variance_score": 0.4, "reason": "missing kubernetes"}'
 
     assert parse_audit_reason(audit) == "missing kubernetes"
 
 
+def test_parses_the_structured_audit_signals() -> None:
+    audit = (
+        '{"factual_drift_score": 0.02, "gap_score": 0.7, '
+        '"reason": "Faltan pruebas unitarias", '
+        '"reason_items": ["Añade pruebas unitarias"], '
+        '"missing_evidenced": ["python"], '
+        '"missing_not_evidenced": ["Node.js"]}'
+    )
+
+    result = parse_audit_result(audit)
+
+    assert result.variance_score == 0.02
+    assert result.gap_score == 0.7
+    assert result.reason_items == ("Añade pruebas unitarias",)
+    assert result.missing_evidenced == ("python",)
+    assert result.missing_not_evidenced == ("Node.js",)
+    assert result.signature == (
+        "v=0.02|g=0.70|añade pruebas unitarias|python|node.js"
+    )
+    assert parse_variance_score(audit) == 0.02
+    assert parse_gap_score(audit) == 0.7
+
+
+def test_parses_unsupported_claims_and_unbridgeable_gaps() -> None:
+    audit = json.dumps(
+        {
+            "factual_drift_score": 0.2,
+            "gap_score": 0.6,
+            "reason": "revisar evidencia",
+            "unsupported_claims": ["AWS certificada"],
+            "unbridgeable_gaps": ["10 años como piloto"],
+        }
+    )
+
+    result = parse_audit_result(audit)
+
+    assert result.unsupported_claims == ("AWS certificada",)
+    assert result.unbridgeable_gaps == ("10 años como piloto",)
+    assert result.missing_not_evidenced == ("10 años como piloto",)
+    assert result.reason_items[0].startswith("Eliminar afirmación no soportada")
+
+
+def test_uses_the_same_score_for_both_signals_in_a_legacy_audit() -> None:
+    assert parse_gap_score("VARIANCE SCORE: 0.35") == 0.35
+
+
 def test_falls_back_to_the_raw_audit_as_reason() -> None:
     assert parse_audit_reason("Variance below 0.20") == "Variance below 0.20"
+
+
+def test_writer_prompt_forbids_unsupported_lexical_inventions() -> None:
+    orchestrator = _orchestrator()
+
+    prompt = orchestrator._writer_prompt(  # noqa: SLF001
+        SharedState(
+            candidate_cv_text=_CV_TEXT,
+            job_description_text=_JOB_TEXT,
+        ),
+        "",
+    )
+
+    assert "[Verbo] + [Keyword exacta del JD]" in prompt
+    assert "No inventes años de experiencia, certificaciones ni herramientas" in prompt
+
+
+def test_prefers_higher_ic_among_variance_valid_attempts() -> None:
+    assert _is_better_version(
+        _score(51.21),
+        candidate_variance=0.2,
+        candidate_gap=0.5,
+        best_ic=47.02,
+        best_variance=0.1,
+        best_gap=0.1,
+        ic_target=65.0,
+        variance_threshold=0.35,
+    )
+    assert not _is_better_version(
+        _score(47.02),
+        candidate_variance=0.1,
+        candidate_gap=0.1,
+        best_ic=51.21,
+        best_variance=0.2,
+        best_gap=0.5,
+        ic_target=65.0,
+        variance_threshold=0.35,
+    )
+
+
+def test_prefers_a_valid_attempt_over_an_invalid_one() -> None:
+    assert _is_better_version(
+        _score(40.0),
+        candidate_variance=0.35,
+        candidate_gap=0.5,
+        best_ic=80.0,
+        best_variance=0.36,
+        best_gap=0.1,
+        ic_target=65.0,
+        variance_threshold=0.35,
+    )
+
+
+def test_falls_back_to_lower_variance_when_all_attempts_are_invalid() -> None:
+    assert _is_better_version(
+        _score(40.0),
+        candidate_variance=0.5,
+        candidate_gap=0.5,
+        best_ic=80.0,
+        best_variance=0.7,
+        best_gap=0.1,
+        ic_target=65.0,
+        variance_threshold=0.35,
+    )
+    assert _is_better_version(
+        _score(45.0),
+        candidate_variance=0.6,
+        candidate_gap=0.5,
+        best_ic=40.0,
+        best_variance=0.6,
+        best_gap=0.1,
+        ic_target=65.0,
+        variance_threshold=0.35,
+    )
 
 
 def test_parses_a_full_semantic_profile() -> None:
@@ -532,17 +823,38 @@ async def test_approves_when_variance_and_ic_meet_the_targets() -> None:
     }
 
 
-async def test_retries_when_the_ic_is_below_the_target() -> None:
+async def test_stops_retrying_when_the_ic_gain_is_below_half_a_point() -> None:
     scorer = _FakeMatchScorer([_score(90.0), _score(50.0), _score(50.0), _score(50.0)])
     orchestrator = LangGraphOrchestratorAdapter(
-        StubLLMAgentAdapter(variance_score=0.1),
+        StubLLMAgentAdapter(
+            variance_score=0.1,
+            audit_reasons=["ic gap 1", "ic gap 2", "ic gap 3"],
+        ),
+        match_scorer=scorer,
+    )
+
+    optimized = await orchestrator.optimize(_candidate(), _job_description())
+
+    assert optimized.writer_attempts == 2
+    assert len(scorer.calls) == 3
+
+
+async def test_keeps_retrying_when_the_ic_gain_is_meaningful() -> None:
+    scorer = _FakeMatchScorer(
+        [_score(90.0), _score(50.0), _score(60.0), _score(70.0)]
+    )
+    orchestrator = LangGraphOrchestratorAdapter(
+        StubLLMAgentAdapter(
+            variance_score=0.9,
+            audit_reasons=["gap 1", "gap 2", "gap 3"],
+        ),
         match_scorer=scorer,
     )
 
     optimized = await orchestrator.optimize(_candidate(), _job_description())
 
     assert optimized.writer_attempts == MAX_WRITER_ATTEMPTS
-    assert len(scorer.calls) == 1 + MAX_WRITER_ATTEMPTS
+    assert optimized.optimized_ic == 70.0
 
 
 async def test_respects_a_custom_ic_target() -> None:
@@ -563,7 +875,10 @@ async def test_retries_when_the_variance_is_high_with_scoring_enabled() -> None:
         [_score(90.0), _score(90.0), _score(90.0), _score(90.0)]
     )
     orchestrator = LangGraphOrchestratorAdapter(
-        StubLLMAgentAdapter(variance_score=0.9),
+        StubLLMAgentAdapter(
+            variance_score=0.9,
+            audit_reasons=["gap 1", "gap 2", "gap 3"],
+        ),
         match_scorer=scorer,
     )
 
@@ -663,6 +978,7 @@ async def test_tracks_the_best_version_while_retrying() -> None:
     scorer = _FakeMatchScorer([_score(90.0), _score(70.0), _score(90.0), _score(60.0)])
     stub = StubLLMAgentAdapter(
         variance_score=0.9,
+        audit_reasons=["gap 1", "gap 2", "gap 3"],
         writer_outputs=[
             _writer_json("first version"),
             _writer_json("second version"),
@@ -727,6 +1043,7 @@ async def test_returns_the_best_effort_version_with_its_breakdown() -> None:
     )
     stub = StubLLMAgentAdapter(
         variance_score=0.9,
+        audit_reasons=["gap 1", "gap 2", "gap 3"],
         writer_outputs=[
             _writer_json("first version"),
             _writer_json("second version"),
@@ -766,3 +1083,179 @@ async def test_returns_the_ic_before_and_after_optimizing() -> None:
     assert optimized.optimized_ic == 84.0
     assert optimized.original_per_dimension == {"technical_skills": 0.3}
     assert optimized.optimized_per_dimension == {"technical_skills": 0.9}
+
+
+async def test_discards_rag_documents_that_duplicate_the_cv_or_the_job() -> None:
+    prompts: list[str] = []
+
+    class _Recorder(StubLLMAgentAdapter):
+        async def complete(self, role: AgentRole, prompt: str) -> str:
+            prompts.append(prompt)
+            return await super().complete(role, prompt)
+
+    vector_store = _FakeVectorStore(
+        [
+            _rag_doc(_CV_TEXT, section="summary"),
+            _rag_doc(
+                _JOB_TEXT,
+                doc_type="job_description",
+                section="",
+                category="summary",
+            ),
+            _rag_doc("contexto nuevo y relevante"),
+        ]
+    )
+    orchestrator = LangGraphOrchestratorAdapter(
+        _Recorder(variance_score=0.1),
+        vector_store=vector_store,
+        rag_top_k=3,
+    )
+
+    await orchestrator.optimize(_candidate(), _job_description())
+
+    writer_prompt = next(
+        prompt for prompt in prompts if "RAG context:" in prompt
+    )
+    assert (
+        "RAG context:\n[cv:experience] contexto nuevo y relevante\n"
+        in writer_prompt
+    )
+    assert f"RAG context:\n{_CV_TEXT}" not in writer_prompt
+    assert f"RAG context:\n{_JOB_TEXT}" not in writer_prompt
+
+
+async def test_discards_sanitized_rag_documents_with_pii() -> None:
+    prompts: list[str] = []
+    cv_text = "Ana ana@example.com Python"
+    job_text = "Contacto jobs@example.com Python"
+
+    class _Recorder(StubLLMAgentAdapter):
+        async def complete(self, role: AgentRole, prompt: str) -> str:
+            prompts.append(prompt)
+            return await super().complete(role, prompt)
+
+    vector_store = _FakeVectorStore(
+        [
+            _rag_doc(sanitize_report_text(cv_text), section="summary"),
+            _rag_doc(
+                sanitize_report_text(job_text),
+                doc_type="job_description",
+                section="",
+                category="summary",
+            ),
+            _rag_doc("contexto nuevo y relevante"),
+        ]
+    )
+    candidate = CandidateCV(
+        metadata=UploadedFileMetadata.from_bytes(
+            "cv.pdf",
+            "application/pdf",
+            b"%PDF-1.7 fake",
+        ),
+        raw_text=cv_text,
+    )
+    job_description = JobDescription(
+        metadata=UploadedFileMetadata.from_job_description_bytes(
+            "job.txt",
+            "text/plain",
+            b"fake spec",
+        ),
+        raw_text=job_text,
+    )
+    orchestrator = LangGraphOrchestratorAdapter(
+        _Recorder(variance_score=0.1),
+        vector_store=vector_store,
+        rag_top_k=3,
+    )
+
+    await orchestrator.optimize(candidate, job_description)
+
+    writer_prompt = next(
+        prompt for prompt in prompts if "RAG context:" in prompt
+    )
+    rag_section = writer_prompt.split("RAG context:\n", 1)[1].split(
+        "\nGaps:\n", 1
+    )[0]
+    assert rag_section == "[cv:experience] contexto nuevo y relevante"
+
+
+async def test_orders_the_scorecard_by_lowest_score_first() -> None:
+    prompts: list[str] = []
+
+    class _Recorder(StubLLMAgentAdapter):
+        async def complete(self, role: AgentRole, prompt: str) -> str:
+            prompts.append(prompt)
+            return await super().complete(role, prompt)
+
+    scorer = _FakeMatchScorer(
+        [
+            _score(
+                90.0,
+                per_dimension={
+                    "technical_skills": 0.8,
+                    "experience": 0.2,
+                    "certifications": 0.5,
+                },
+            ),
+            _score(90.0),
+        ]
+    )
+    orchestrator = LangGraphOrchestratorAdapter(
+        _Recorder(variance_score=0.1),
+        match_scorer=scorer,
+    )
+
+    await orchestrator.optimize(_candidate(), _job_description())
+
+    analysis_prompt = next(
+        prompt for prompt in prompts if "Baseline match (IC=" in prompt
+    )
+    assert analysis_prompt.index("experience: 0.200") < analysis_prompt.index(
+        "certifications: 0.500"
+    )
+    assert analysis_prompt.index(
+        "certifications: 0.500"
+    ) < analysis_prompt.index("technical_skills: 0.800")
+    assert "IC objetivo: 65.00" in analysis_prompt
+
+
+async def test_feeds_the_ic_breakdown_to_a_retrying_writer() -> None:
+    prompts: list[tuple[AgentRole, str]] = []
+
+    class _Recorder(StubLLMAgentAdapter):
+        async def complete(self, role: AgentRole, prompt: str) -> str:
+            prompts.append((role, prompt))
+            return await super().complete(role, prompt)
+
+    scorer = _FakeMatchScorer([_score(50.0), _score(60.0)])
+    orchestrator = LangGraphOrchestratorAdapter(
+        _Recorder(
+            variance_score=0.9,
+            audit_reasons=["primera carencia", "segunda carencia"],
+        ),
+        match_scorer=scorer,
+    )
+
+    await orchestrator.optimize(_candidate(), _job_description())
+
+    writer_prompts = [prompt for role, prompt in prompts if role is AgentRole.WRITER]
+    assert len(writer_prompts) >= 2
+    assert "IC actual: 60.00 / objetivo 65.00" in writer_prompts[1]
+    assert "Componentes: ncos=0.6000" in writer_prompts[1]
+    assert "primera carencia" in writer_prompts[1]
+
+
+async def test_logs_the_real_reason_for_a_retry(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        await _orchestrator(variance_score=0.9).optimize(
+            _candidate(),
+            _job_description(),
+        )
+
+    assert any(
+        "Retrying writer after attempt 1" in message
+        and "variance=0.9 threshold=0.45 gap=0.7" in message
+        for message in caplog.messages
+    )

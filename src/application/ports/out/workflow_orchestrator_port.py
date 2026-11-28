@@ -11,5 +11,6 @@ class WorkflowOrchestratorPort(ABC):
         self,
         candidate: CandidateCV,
         job_description: JobDescription,
+        cv_id: str | None = None,
     ) -> OptimizedCV:
         raise NotImplementedError

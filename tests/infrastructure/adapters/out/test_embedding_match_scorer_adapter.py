@@ -3,10 +3,10 @@ from collections.abc import Sequence
 import pytest
 
 from src.domain.compatibility_score import CompatibilityScore
+from src.domain.text_cleaning import sanitize_report_text
 from src.infrastructure.adapters.out.embedding_match_scorer_adapter import (
     EmbeddingMatchScorerAdapter,
     MatchScorerError,
-    sanitize_report_text,
 )
 from src.infrastructure.adapters.out.openai_embedding_client import (
     EmbeddingClientError,
@@ -101,7 +101,7 @@ async def test_exact_metrics_with_fixed_vectors() -> None:
     assert score.ncos == pytest.approx(0.5)
     assert score.ntfidf == pytest.approx(0.0)
     assert score.neuc == pytest.approx(0.5)
-    assert score.ic == pytest.approx(35.0)
+    assert score.ic == pytest.approx(32.5)
     assert score.per_dimension == {}
 
 

@@ -172,6 +172,8 @@ class CVOptimizeResponse(BaseModel):
     optimized_sections: CVSections
     original_variance_score: float
     optimized_variance_score: float
+    original_gap_score: float
+    optimized_gap_score: float
     writer_attempts: int
     is_within_threshold: bool
     original_ic: float | None
@@ -191,6 +193,8 @@ class CVOptimizeResponse(BaseModel):
             ),
             original_variance_score=optimized.original_variance_score,
             optimized_variance_score=optimized.optimized_variance_score,
+            original_gap_score=optimized.original_gap_score,
+            optimized_gap_score=optimized.optimized_gap_score,
             writer_attempts=optimized.writer_attempts,
             is_within_threshold=optimized.is_within_threshold(),
             original_ic=optimized.original_ic,

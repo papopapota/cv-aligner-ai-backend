@@ -80,9 +80,9 @@ class MatchScoringSettings(BaseSettings):
     )
 
     target_ic: float = DEFAULT_IC_TARGET
-    weight_ncos: float = 0.50
-    weight_ntfidf: float = 0.30
-    weight_neuc: float = 0.20
+    weight_ncos: float = 0.60
+    weight_ntfidf: float = 0.35
+    weight_neuc: float = 0.05
     embedding_model: str = "text-embedding-3-small"
 
     @field_validator("weight_ncos", "weight_ntfidf", "weight_neuc")
@@ -143,6 +143,27 @@ class S3Settings(BaseSettings):
     secret_access_key: str = "test"
     bucket: str = "cv-aligner-cvs"
     use_ssl: bool = False
+
+
+class VectorStoreSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="CHROMA_",
+        env_file=".env",
+        extra="ignore",
+    )
+
+    host: str = "localhost"
+    port: int = 8000
+    collection: str = "cv-aligner-rag"
+    ssl: bool = False
+    top_k: int = 3
+
+    @field_validator("port", "top_k")
+    @classmethod
+    def _validate_positive(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("CHROMA_PORT and CHROMA_TOP_K must be positive.")
+        return value
 
 
 class LLMConfigurationError(RuntimeError):

@@ -13,6 +13,14 @@ async def test_returns_a_response_for_every_role() -> None:
         assert response
 
 
+async def test_extractor_includes_the_projects_section() -> None:
+    adapter = StubLLMAgentAdapter()
+
+    response = await adapter.complete(AgentRole.EXTRACTOR, "prompt")
+
+    assert '"projects": ""' in response
+
+
 async def test_returns_the_configured_variance_on_the_auditor() -> None:
     adapter = StubLLMAgentAdapter(variance_score=0.42)
 
@@ -65,6 +73,24 @@ async def test_uses_the_first_attempt_variance_once_then_falls_back() -> None:
     assert "0.9" in first
     assert "0.1" in second
     assert "0.1" in third
+
+
+async def test_returns_distinct_audit_reasons_in_order() -> None:
+    adapter = StubLLMAgentAdapter(audit_reasons=["primera", "segunda"])
+
+    first = await adapter.complete(AgentRole.AUDITOR, "prompt")
+    second = await adapter.complete(AgentRole.AUDITOR, "prompt")
+
+    assert "primera" in first
+    assert "segunda" in second
+
+
+async def test_returns_the_configured_gap_score() -> None:
+    adapter = StubLLMAgentAdapter(gap_score=0.7)
+
+    response = await adapter.complete(AgentRole.AUDITOR, "prompt")
+
+    assert '"gap_score": 0.7' in response
 
 
 async def test_is_deterministic_for_the_creative_roles() -> None:

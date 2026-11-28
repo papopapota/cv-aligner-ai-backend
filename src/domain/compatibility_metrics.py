@@ -11,9 +11,9 @@ _PROBABILITY_TOLERANCE = 1e-9
 
 @dataclass(frozen=True, slots=True)
 class CompatibilityWeights:
-    ncos: float = 0.50
-    ntfidf: float = 0.30
-    neuc: float = 0.20
+    ncos: float = 0.60
+    ntfidf: float = 0.35
+    neuc: float = 0.05
 
     def __post_init__(self) -> None:
         for name, value in (

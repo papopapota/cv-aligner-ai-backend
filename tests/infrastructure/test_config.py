@@ -8,6 +8,7 @@ from src.infrastructure.config import (
     LLMSettings,
     MatchScoringSettings,
     S3Settings,
+    VectorStoreSettings,
 )
 
 
@@ -83,9 +84,9 @@ def test_match_scoring_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = MatchScoringSettings(_env_file=None)  # type: ignore[call-arg]
 
     assert settings.target_ic == DEFAULT_IC_TARGET
-    assert settings.weight_ncos == 0.50
-    assert settings.weight_ntfidf == 0.30
-    assert settings.weight_neuc == 0.20
+    assert settings.weight_ncos == 0.60
+    assert settings.weight_ntfidf == 0.35
+    assert settings.weight_neuc == 0.05
     assert settings.embedding_model == "text-embedding-3-small"
 
 
@@ -190,3 +191,38 @@ def test_s3_settings_read_the_environment(monkeypatch: pytest.MonkeyPatch) -> No
     assert settings.secret_access_key == "secret"
     assert settings.bucket == "custom-bucket"
     assert settings.use_ssl is True
+
+
+def test_vector_store_settings_default_to_a_local_chroma_server() -> None:
+    settings = VectorStoreSettings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.host == "localhost"
+    assert settings.port == 8000
+    assert settings.collection == "cv-aligner-rag"
+    assert settings.ssl is False
+    assert settings.top_k == 3
+
+
+def test_vector_store_settings_read_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHROMA_HOST", "chroma")
+    monkeypatch.setenv("CHROMA_PORT", "9000")
+    monkeypatch.setenv("CHROMA_COLLECTION", "custom")
+    monkeypatch.setenv("CHROMA_SSL", "true")
+    monkeypatch.setenv("CHROMA_TOP_K", "5")
+
+    settings = VectorStoreSettings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.host == "chroma"
+    assert settings.port == 9000
+    assert settings.collection == "custom"
+    assert settings.ssl is True
+    assert settings.top_k == 5
+
+
+def test_vector_store_settings_reject_nonpositive_port_and_top_k() -> None:
+    with pytest.raises(ValidationError):
+        VectorStoreSettings(port=0, _env_file=None)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        VectorStoreSettings(top_k=0, _env_file=None)  # type: ignore[call-arg]

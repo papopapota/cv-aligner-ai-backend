@@ -20,6 +20,9 @@ def _optimized_cv(
     optimized_variance_score: float = 0.1,
     writer_attempts: int = 1,
     variance_threshold: float = MAX_VARIANCE_THRESHOLD,
+    ic_target: float = DEFAULT_IC_TARGET,
+    original_gap_score: float = 0.0,
+    optimized_gap_score: float = 0.0,
     original_ic: float | None = None,
     optimized_ic: float | None = None,
     original_per_dimension: dict[str, float] | None = None,
@@ -34,6 +37,9 @@ def _optimized_cv(
         optimized_variance_score=optimized_variance_score,
         writer_attempts=writer_attempts,
         variance_threshold=variance_threshold,
+        ic_target=ic_target,
+        original_gap_score=original_gap_score,
+        optimized_gap_score=optimized_gap_score,
         original_ic=original_ic,
         optimized_ic=optimized_ic,
         original_per_dimension=(
@@ -90,6 +96,42 @@ def test_keeps_the_score_breakdown() -> None:
         "experience": 0.7,
     }
     assert optimized.gap_report == "Faltan certificaciones."
+
+
+def test_keeps_the_gap_scores_separate_from_the_variance_scores() -> None:
+    optimized = _optimized_cv(
+        original_variance_score=0.0,
+        optimized_variance_score=0.02,
+        original_gap_score=0.72,
+        optimized_gap_score=0.31,
+    )
+
+    assert optimized.original_variance_score == 0.0
+    assert optimized.optimized_variance_score == 0.02
+    assert optimized.original_gap_score == 0.72
+    assert optimized.optimized_gap_score == 0.31
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["original_gap_score", "optimized_gap_score"],
+)
+@pytest.mark.parametrize("score", [-0.1, 1.1])
+def test_rejects_a_gap_score_outside_the_unit_range(
+    field: str,
+    score: float,
+) -> None:
+    with pytest.raises(InvalidUploadError):
+        if field == "original_gap_score":
+            _optimized_cv(original_gap_score=score)
+        else:
+            _optimized_cv(optimized_gap_score=score)
+
+
+@pytest.mark.parametrize("ic_target", [-0.1, 100.1])
+def test_rejects_an_ic_target_outside_the_range(ic_target: float) -> None:
+    with pytest.raises(InvalidUploadError):
+        _optimized_cv(ic_target=ic_target)
 
 
 @pytest.mark.parametrize(
@@ -164,6 +206,19 @@ def test_uses_a_custom_threshold() -> None:
     assert not _optimized_cv(
         optimized_variance_score=0.6,
         variance_threshold=0.5,
+    ).is_within_threshold()
+
+
+def test_uses_the_configured_ic_target_for_the_dual_gate() -> None:
+    assert _optimized_cv(
+        optimized_variance_score=0.1,
+        optimized_ic=62.0,
+        ic_target=60.0,
+    ).is_within_threshold()
+    assert not _optimized_cv(
+        optimized_variance_score=0.1,
+        optimized_ic=62.0,
+        ic_target=65.0,
     ).is_within_threshold()
 
 

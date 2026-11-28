@@ -25,7 +25,7 @@ flowchart TB
         end
 
         subgraph Domain["NÚCLEO DE DOMINIO"]
-            State["SharedState / Context<br/>(original_variance_score,<br/>optimized_variance_score, IC)"]
+            State["SharedState / Context<br/>(variance factual,<br/>gap score, IC, feedback signature)"]
             AuditRules["Reglas de Auditoría & Umbrales<br/>(IC >= threshold, Filtro Varianza)"]
             Entities["Entidades & Value Objects:<br/>CandidateCV, JobDescription, OptimizedCV,<br/>CompatibilityScore (Ncos, Ntfidf, Neuc, IC)"]
         end
@@ -63,6 +63,7 @@ flowchart TB
         subgraph AdapterGraph["Adaptador LangGraph (Control Lógico)"]
             direction TB
             LG_Engine["LangGraph StateGraph Engine"]
+            NodeIdx["Nodo: Indexer RAG<br/>(CV + oferta → VDB)"]
             NodeExt["Nodo: Agente Extractor"]
             NodeAna["Nodo: Agente Analizador<br/>(Calcula IC Inicial - Baseline)"]
             NodeOrigAud["Nodo: Auditor CV Original<br/>(Calcula Varianza Inicial)"]
@@ -70,6 +71,7 @@ flowchart TB
             NodeAud["Nodo: Agente Auditor<br/>(Calcula IC Optimizado + Varianza)"]
             EdgeCond{"Evaluación Auditor<br/>(IC >= Umbral & Varianza OK)"}
 
+            LG_Engine --> NodeIdx
             LG_Engine --> NodeExt --> NodeAna --> NodeWri
             LG_Engine --> NodeOrigAud --> NodeWri
             NodeWri --> NodeAud --> EdgeCond
@@ -84,8 +86,8 @@ flowchart TB
             ScorerEngine["Compatibility Scorer<br/>• Embeddings densos (Ncos)<br/>• TF-IDF léxico (Ntfidf)<br/>• Distancia euclidiana normalizada (Neuc)<br/>• Índice ponderado IC [0,100]"]
         end
 
-        subgraph AdapterRAG["Adaptador Base de Datos Vectorial"]
-            VDB["Chroma / Pinecone / Qdrant<br/>(Embeddings & Retriever)"]
+        subgraph AdapterRAG["Adaptador Base de Datos Vectorial (RAG)"]
+            VDB["Chroma (servidor AsyncHttpClient)<br/>(Embeddings & Retriever)"]
         end
 
         subgraph AdapterExport["Adaptador Exportador"]
@@ -111,7 +113,9 @@ flowchart TB
     NodeAna -. Usa .-> ScorerEngine
     NodeAna -. Usa .-> LLM_API
     NodeOrigAud -. Evalúa CV original .-> LLM_API
-    NodeWri -. Contexto RAG .-> VDB
+    NodeIdx -. Indexa CV + oferta .-> VDB
+    NodeWri -. Recupera contexto RAG .-> VDB
+    VDB -. Contexto RAG .-> NodeWri
     NodeWri -. Genera borrador .-> LLM_API
     NodeAud -. Evalúa match .-> ScorerEngine
     NodeAud -. Audita consistencia .-> LLM_API
