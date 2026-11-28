@@ -21,6 +21,9 @@ class OptimizedCV:
     optimized_variance_score: float
     writer_attempts: int
     variance_threshold: float = MAX_VARIANCE_THRESHOLD
+    ic_target: float = DEFAULT_IC_TARGET
+    original_gap_score: float = 0.0
+    optimized_gap_score: float = 0.0
     original_ic: float | None = None
     optimized_ic: float | None = None
     original_per_dimension: dict[str, float] = field(default_factory=dict)
@@ -50,6 +53,16 @@ class OptimizedCV:
             raise InvalidUploadError(
                 "The optimized variance score must be between 0 and 1."
             )
+        for name, score in (
+            ("original", self.original_gap_score),
+            ("optimized", self.optimized_gap_score),
+        ):
+            if not _MIN_VARIANCE_SCORE <= score <= _MAX_VARIANCE_SCORE:
+                raise InvalidUploadError(
+                    f"The {name} gap score must be between 0 and 1."
+                )
+        if not _MIN_IC <= self.ic_target <= _MAX_IC:
+            raise InvalidUploadError("The IC target must be between 0 and 100.")
         for name, ic in (
             ("original", self.original_ic),
             ("optimized", self.optimized_ic),
@@ -78,7 +91,7 @@ class OptimizedCV:
         )
         ic_passed = (
             self.optimized_ic is None
-            or self.optimized_ic >= DEFAULT_IC_TARGET
+            or self.optimized_ic >= self.ic_target
         )
         return variance_passed and ic_passed
 
