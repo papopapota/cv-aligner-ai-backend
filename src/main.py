@@ -24,6 +24,9 @@ from src.infrastructure.adapters.inbound.api.domain_error_handler import (
     handle_job_description_fetch,
     handle_storage_error,
 )
+from src.infrastructure.adapters.inbound.api.request_id_middleware import (
+    RequestIdMiddleware,
+)
 from src.infrastructure.adapters.inbound.api.routers.application_router import (
     router as application_router,
 )
@@ -36,8 +39,9 @@ from src.infrastructure.adapters.inbound.api.routers.job_description_router impo
 )
 from src.infrastructure.config import CORSSettings
 from src.infrastructure.database import dispose_engine
+from src.infrastructure.logging import configure_logging
 
-logging.basicConfig(level=logging.INFO)
+configure_logging()
 logger = logging.getLogger(__name__)
 
 API_V1_PREFIX = "/api/v1"
@@ -69,6 +73,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestIdMiddleware)
 
 
 app.add_exception_handler(InvalidUploadError, handle_invalid_upload)
