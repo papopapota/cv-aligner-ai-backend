@@ -34,6 +34,7 @@ from src.application.services.extract_job_description_service import (
 )
 from src.application.services.optimize_cv_service import OptimizeCVService
 from src.application.services.upload_cv_service import UploadCVService
+from src.domain.compatibility_metrics import CompatibilityWeights
 from src.infrastructure.adapters.out.chroma_vector_store_adapter import (
     ChromaVectorStoreAdapter,
 )
@@ -149,6 +150,11 @@ def build_orchestrator() -> WorkflowOrchestratorPort:
         variance_threshold=audit_settings.variance_threshold,
         vector_store=build_vector_store(),
         rag_top_k=vector_store_settings.top_k,
+        ic_weights=CompatibilityWeights(
+            ncos=match_settings.weight_ncos,
+            ntfidf=match_settings.weight_ntfidf,
+            neuc=match_settings.weight_neuc,
+        ),
     )
 
 
