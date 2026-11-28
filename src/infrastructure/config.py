@@ -80,9 +80,9 @@ class MatchScoringSettings(BaseSettings):
     )
 
     target_ic: float = DEFAULT_IC_TARGET
-    weight_ncos: float = 0.50
-    weight_ntfidf: float = 0.30
-    weight_neuc: float = 0.20
+    weight_ncos: float = 0.60
+    weight_ntfidf: float = 0.35
+    weight_neuc: float = 0.05
     embedding_model: str = "text-embedding-3-small"
 
     @field_validator("weight_ncos", "weight_ntfidf", "weight_neuc")
