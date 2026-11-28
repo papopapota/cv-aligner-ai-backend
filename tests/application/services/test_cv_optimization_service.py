@@ -127,7 +127,9 @@ async def test_optimizes_the_parsed_cv_and_restores_personal_info(
 
     repository.get_by_id.assert_awaited_once_with(cv.id, _USER_ID)
     orchestrator.optimize.assert_awaited_once()
-    candidate, job_description = orchestrator.optimize.await_args.args
+    args, kwargs = orchestrator.optimize.await_args
+    candidate, job_description = args
+    assert kwargs == {"cv_id": str(cv.id)}
     assert candidate.raw_text == cv.structured_cv.technical_data.to_text()  # type: ignore[union-attr]
     assert candidate.technical_profile == cv.structured_cv.technical_data  # type: ignore[union-attr]
     assert candidate.metadata.filename == "cv.pdf"

@@ -73,7 +73,11 @@ class CVOptimizationService(CVOptimizationUseCase):
             raw_text=job_description_text,
         )
 
-        optimized = await self._orchestrator.optimize(candidate, job_description)
+        optimized = await self._orchestrator.optimize(
+            candidate,
+            job_description,
+            cv_id=str(cv_id),
+        )
         optimized = replace(
             optimized,
             personal_info=structured_cv.personal_info,
