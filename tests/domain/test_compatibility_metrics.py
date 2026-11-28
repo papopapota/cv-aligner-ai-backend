@@ -69,7 +69,7 @@ def test_compatibility_index_with_a_known_mix() -> None:
 
 
 def test_compatibility_index_uses_the_default_weights() -> None:
-    expected = 100.0 * ((0.50 * 0.8) + (0.30 * 0.4) + (0.20 * 0.2))
+    expected = 100.0 * ((0.60 * 0.8) + (0.35 * 0.4) + (0.05 * 0.2))
 
     assert compatibility_index(0.8, 0.4, 0.2) == pytest.approx(expected)
 
@@ -81,7 +81,7 @@ def test_compatibility_index_accepts_custom_weights() -> None:
 
 
 def test_compatibility_index_clamps_out_of_range_components() -> None:
-    assert compatibility_index(1.5, -0.5, 2.0) == pytest.approx(70.0)
+    assert compatibility_index(1.5, -0.5, 2.0) == pytest.approx(65.0)
 
 
 def test_weights_must_sum_to_one() -> None:
@@ -104,3 +104,14 @@ def test_weights_must_be_between_zero_and_one(
 ) -> None:
     with pytest.raises(ValueError):
         CompatibilityWeights(ncos=ncos, ntfidf=ntfidf, neuc=neuc)
+
+
+def test_replay_of_the_observed_cv_uses_the_calibrated_scale() -> None:
+    baseline = compatibility_index(0.5914187994260086, 0.36698742640617954, 0.5480148229344289)
+    best = compatibility_index(0.712646231516766, 0.47645861452248645, 0.6209526622681316)
+    ceiling = compatibility_index(0.712646231516766, 1.0, 0.6209526622681316)
+
+    assert baseline == pytest.approx(51.07, abs=0.01)
+    assert best == pytest.approx(62.54, abs=0.01)
+    assert best - baseline > 11.0
+    assert ceiling < 85.0
