@@ -73,6 +73,26 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    image: cv-aligner-ai-backend:local
+    env_file:
+      - .env
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      S3_ENDPOINT_URL: http://localstack:4566
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
+    ports:
+      - "${API_PORT:-8002}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+
 volumes:
   postgres_data_v18:
   chroma_data:
