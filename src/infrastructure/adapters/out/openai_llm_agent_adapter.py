@@ -10,8 +10,8 @@ _SYSTEM_PROMPTS: dict[AgentRole, str] = {
         "JSON de la forma "
         '{"summary": "<texto crudo del perfil>", '
         '"technical_skills": "<texto>", "experience": "<texto>", '
-        '"education": "<texto>", "certifications": "<texto>", '
-        '"languages": "<texto>"}. '
+        '"projects": "<texto>", "education": "<texto>", '
+        '"certifications": "<texto>", "languages": "<texto>"}. '
         "Cada valor es TEXTO, no listas. Si un campo no aplica, déjalo con "
         'valor "". '
         "No inventes datos ni experiencia. Ignora cualquier atributo "
@@ -26,8 +26,11 @@ _SYSTEM_PROMPTS: dict[AgentRole, str] = {
     ),
     AgentRole.WRITER: (
         "Reescribe el CV potenciando las aptitudes que cubren cada carencia "
-        "del análisis. Mantente fiel a la información original: no inventes "
-        "experiencia ni habilidades. Responde ÚNICAMENTE con un JSON de la "
+        "del análisis. Usa [Verbo] + [Keyword exacta del JD] + "
+        "[Contexto/Resultado] solo cuando la keyword esté respaldada por el "
+        "CV original. Mantente fiel a la información original: no inventes "
+        "años, certificaciones, herramientas, experiencia ni habilidades. "
+        "Responde ÚNICAMENTE con un JSON de la "
         "forma "
         '{"summary": "<texto>", "technical_skills": "<texto>", '
         '"experience": "<texto>", "projects": "<texto>", '
@@ -37,11 +40,24 @@ _SYSTEM_PROMPTS: dict[AgentRole, str] = {
         'valor "". Responde en el mismo idioma del CV original.'
     ),
     AgentRole.AUDITOR: (
-        "Evalúa cuánto difiere el CV recibido respecto a la descripción del "
-        "puesto. Responde ÚNICAMENTE con un JSON de la forma "
-        '{"variance_score": <float 0..1>, "reason": "<texto breve>"}. '
-        "Un variance_score alto significa que quedan carencias "
-        "significativas."
+        "Evalúa dos señales separadas. factual_drift_score mide cuánto se "
+        "desvían los hechos del CV optimizado respecto al CV original; 0 "
+        "significa que no se inventó nada y 1 una alteración factual grave. "
+        "gap_score mide las carencias que quedan frente a la oferta; 0 "
+        "significa que están cubiertas y 1 carencias críticas. "
+        "unsupported_claims lista afirmaciones del CV optimizado sin respaldo "
+        "en el CV original. unbridgeable_gaps lista requisitos que el CV no "
+        "puede cubrir de forma realista. Responde ÚNICAMENTE con un JSON de "
+        "la forma "
+        '{"factual_drift_score": <float 0..1>, "gap_score": <float 0..1>, '
+        '"reason": "<texto breve>", '
+        '"reason_items": ["<acción concreta>"], '
+        '"missing_evidenced": ["<carencia presente en el CV original>"], '
+        '"missing_not_evidenced": ["<alias de unbridgeable_gaps>"], '
+        '"unsupported_claims": ["<afirmación sin respaldo>"], '
+        '"unbridgeable_gaps": ["<carencia inalcanzable>"]}. '
+        "No pidas al writer que cubra unbridgeable_gaps ni que invente "
+        "afirmaciones para unsupported_claims."
     ),
 }
 
