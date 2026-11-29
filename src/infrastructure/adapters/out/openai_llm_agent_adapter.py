@@ -59,6 +59,18 @@ _SYSTEM_PROMPTS: dict[AgentRole, str] = {
         "No pidas al writer que cubra unbridgeable_gaps ni que invente "
         "afirmaciones para unsupported_claims."
     ),
+    AgentRole.INTERVIEW_GENERATOR: (
+        "Genera exactamente 10 preguntas de entrevista en español: 5 técnicas y "
+        "5 de comportamiento, personalizadas con el perfil del candidato y la "
+        "descripción del puesto. Cada respuesta sugerida debe ser concreta y "
+        "apoyarse solo en el perfil del candidato, sin inventar datos. "
+        "Responde ÚNICAMENTE con un JSON de la forma "
+        '{"technical_questions": [{"question": "<texto>", '
+        '"suggested_answer": "<texto>"}], '
+        '"behavioral_questions": [{"question": "<texto>", '
+        '"suggested_answer": "<texto>"}]}. '
+        "Cada array debe contener exactamente 5 objetos con ambas claves."
+    ),
 }
 
 _TEMPERATURE_BY_ROLE: dict[AgentRole, float] = {
@@ -66,6 +78,7 @@ _TEMPERATURE_BY_ROLE: dict[AgentRole, float] = {
     AgentRole.ANALYZER: 0.3,
     AgentRole.WRITER: 0.7,
     AgentRole.AUDITOR: 0.0,
+    AgentRole.INTERVIEW_GENERATOR: 0.7,
 }
 
 

@@ -17,11 +17,13 @@ flowchart TB
         subgraph PortsIn["PUERTOS INBOUND<br/>src/application/ports/inbound"]
             P_In["OptimizeCVUseCase<br/>(Interfaz)"]
             P_Extract["ExtractJobDescriptionUseCase<br/>(Interfaz)"]
+            P_Interview["GenerateInterviewQuestionsUseCase<br/>(Interfaz)"]
         end
 
         subgraph Application["LÓGICA DE APLICACIÓN"]
             Service["OptimizeCVService<br/>(Coordina el flujo de negocio)"]
             ExtractService["ExtractJobDescriptionService<br/>(URL → texto de la oferta)"]
+            InterviewService["GenerateInterviewQuestionsService<br/>(CV + oferta → 5 técnicas + 5 comportamiento)"]
         end
 
         subgraph Domain["NÚCLEO DE DOMINIO"]
@@ -42,8 +44,11 @@ flowchart TB
 
         P_In --> Service
         P_Extract --> ExtractService
+        P_Interview --> InterviewService
         Service --> Domain
+        InterviewService --> Domain
         Service --> PortsOut
+        InterviewService --> P_LLM
     end
 
     %% ==========================================
@@ -80,6 +85,8 @@ flowchart TB
 
         subgraph AdapterLLM["Adaptador Modelos Generativos"]
             LLM_API["OpenAI / Anthropic / Local LLM"]
+            LLM_Interview["Rol interview_generator<br/>(JSON estricto: preguntas + respuestas sugeridas)"]
+            LLM_Interview --> LLM_API
         end
 
         subgraph AdapterScorer["Adaptador Cálculo de Compatibilidad (Li et al., 2025)"]
@@ -98,6 +105,7 @@ flowchart TB
     %% Conexiones Primarias
     API --> P_In
     API --> P_Extract
+    API --> P_Interview
 
     %% Conexiones Secundarias (Puertos a Adaptadores)
     P_Parser -. Implementado por .-> PDFParser

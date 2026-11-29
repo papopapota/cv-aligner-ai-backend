@@ -15,6 +15,25 @@ _WRITER_RESPONSE = (
     '"experience": "backend engineering", "projects": "", "education": "", '
     '"certifications": "", "languages": ""}'
 )
+_INTERVIEW_RESPONSE = json.dumps(
+    {
+        "technical_questions": [
+            {
+                "question": f"Pregunta técnica {index}",
+                "suggested_answer": "Respuesta técnica basada en el CV.",
+            }
+            for index in range(1, 6)
+        ],
+        "behavioral_questions": [
+            {
+                "question": f"Pregunta de comportamiento {index}",
+                "suggested_answer": "Respuesta de comportamiento basada en el CV.",
+            }
+            for index in range(1, 6)
+        ],
+    },
+    ensure_ascii=False,
+)
 
 
 def _auditor_response(
@@ -63,6 +82,8 @@ class StubLLMAgentAdapter(LLMAgentPort):
             if self._writer_outputs:
                 return self._writer_outputs.pop(0)
             return _WRITER_RESPONSE
+        if role is AgentRole.INTERVIEW_GENERATOR:
+            return _INTERVIEW_RESPONSE
         is_original_audit = (
             "Original CV:" in prompt and "Optimized CV:" not in prompt
         )

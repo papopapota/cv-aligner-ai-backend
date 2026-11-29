@@ -30,6 +30,7 @@ def test_the_openapi_exposes_every_route() -> None:
         "/api/v1/cvs",
         "/api/v1/cvs/{cv_id}",
         "/api/v1/cvs/{cv_id}/content",
+        "/api/v1/cvs/{cv_id}/interview-questions",
         "/api/v1/cvs/{cv_id}/optimize",
         "/api/v1/job-descriptions/extract",
         "/health",
@@ -51,6 +52,16 @@ def test_the_cv_upload_route_is_declared_as_multipart() -> None:
 
 def test_the_cv_optimize_route_accepts_json() -> None:
     operation = app.openapi()["paths"]["/api/v1/cvs/{cv_id}/optimize"]["post"]
+
+    content_types = operation["requestBody"]["content"].keys()
+
+    assert "application/json" in content_types
+
+
+def test_the_interview_questions_route_accepts_json() -> None:
+    operation = app.openapi()["paths"]["/api/v1/cvs/{cv_id}/interview-questions"][
+        "post"
+    ]
 
     content_types = operation["requestBody"]["content"].keys()
 

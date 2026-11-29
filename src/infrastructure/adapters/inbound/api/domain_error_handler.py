@@ -79,3 +79,13 @@ async def handle_job_description_fetch(
         status_code=502,
         content={"detail": "No se pudo obtener la descripción desde la URL."},
     )
+
+
+async def handle_interview_generation(
+    request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=502,
+        content={"detail": "No se pudieron generar las preguntas de entrevista."},
+    )

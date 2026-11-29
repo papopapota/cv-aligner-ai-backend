@@ -7,6 +7,7 @@ class AgentRole(Enum):
     ANALYZER = "analyzer"
     WRITER = "writer"
     AUDITOR = "auditor"
+    INTERVIEW_GENERATOR = "interview_generator"
 
 
 class LLMAgentPort(ABC):

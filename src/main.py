@@ -10,6 +10,7 @@ from src.domain.errors import (
     CVFailedError,
     CVNotFoundError,
     CVNotReadyError,
+    InterviewGenerationError,
     InvalidJobUrlError,
     InvalidUploadError,
     JobDescriptionFetchError,
@@ -19,6 +20,7 @@ from src.infrastructure.adapters.inbound.api.domain_error_handler import (
     handle_cv_failed,
     handle_cv_not_found,
     handle_cv_not_ready,
+    handle_interview_generation,
     handle_invalid_job_url,
     handle_invalid_upload,
     handle_job_description_fetch,
@@ -82,6 +84,7 @@ app.add_exception_handler(JobDescriptionFetchError, handle_job_description_fetch
 app.add_exception_handler(CVNotFoundError, handle_cv_not_found)
 app.add_exception_handler(CVNotReadyError, handle_cv_not_ready)
 app.add_exception_handler(CVFailedError, handle_cv_failed)
+app.add_exception_handler(InterviewGenerationError, handle_interview_generation)
 app.add_exception_handler(StorageError, handle_storage_error)
 app.include_router(cvs_router, prefix=API_V1_PREFIX)
 app.include_router(auth_router, prefix=API_V1_PREFIX)

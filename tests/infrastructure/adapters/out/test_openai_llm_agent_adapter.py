@@ -19,12 +19,14 @@ _expected_temperatures: dict[AgentRole, float] = {
     AgentRole.ANALYZER: 0.3,
     AgentRole.WRITER: 0.7,
     AgentRole.AUDITOR: 0.0,
+    AgentRole.INTERVIEW_GENERATOR: 0.7,
 }
 
 _max_tokens_overrides: dict[AgentRole, int] = {
     AgentRole.EXTRACTOR: 800,
     AgentRole.ANALYZER: 800,
     AgentRole.AUDITOR: 300,
+    AgentRole.INTERVIEW_GENERATOR: 2500,
 }
 
 _expected_max_tokens: dict[AgentRole, int] = {
@@ -32,6 +34,7 @@ _expected_max_tokens: dict[AgentRole, int] = {
     AgentRole.ANALYZER: 800,
     AgentRole.WRITER: _default_max_tokens,
     AgentRole.AUDITOR: 300,
+    AgentRole.INTERVIEW_GENERATOR: 2500,
 }
 
 

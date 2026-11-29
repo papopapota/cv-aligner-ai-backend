@@ -55,3 +55,7 @@ class InvalidJobUrlError(DomainError):
 
 class JobDescriptionFetchError(DomainError):
     pass
+
+
+class InterviewGenerationError(DomainError):
+    pass

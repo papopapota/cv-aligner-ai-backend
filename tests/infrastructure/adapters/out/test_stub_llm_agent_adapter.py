@@ -1,4 +1,5 @@
 from src.application.ports.out.llm_agent_port import AgentRole
+from src.domain.interview_questions import InterviewQuestionSet
 from src.infrastructure.adapters.out.stub_llm_agent_adapter import (
     StubLLMAgentAdapter,
 )
@@ -91,6 +92,16 @@ async def test_returns_the_configured_gap_score() -> None:
     response = await adapter.complete(AgentRole.AUDITOR, "prompt")
 
     assert '"gap_score": 0.7' in response
+
+
+async def test_interview_generator_returns_a_parseable_question_set() -> None:
+    adapter = StubLLMAgentAdapter()
+
+    response = await adapter.complete(AgentRole.INTERVIEW_GENERATOR, "prompt")
+
+    questions = InterviewQuestionSet.from_json_text(response)
+    assert len(questions.technical_questions) == 5
+    assert len(questions.behavioral_questions) == 5
 
 
 async def test_is_deterministic_for_the_creative_roles() -> None:
