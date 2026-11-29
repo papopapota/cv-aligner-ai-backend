@@ -1,7 +1,13 @@
+from unittest.mock import AsyncMock
+
 import pytest
 
 import src.composition as composition
+from src.application.ports.out.cv_repository_port import CVRepositoryPort
 from src.application.ports.out.llm_agent_port import LLMAgentPort
+from src.application.services.generate_interview_questions_service import (
+    GenerateInterviewQuestionsService,
+)
 from src.application.services.optimize_cv_service import OptimizeCVService
 from src.composition import build_optimize_cv_use_case, build_vector_store
 from src.domain.compatibility_metrics import CompatibilityWeights
@@ -12,6 +18,15 @@ from src.infrastructure.adapters.out.langgraph_orchestrator_adapter import (
     LangGraphOrchestratorAdapter,
 )
 from src.infrastructure.config import LLMConfigurationError
+
+
+def test_build_generate_interview_questions_use_case_wires_the_ports() -> None:
+    use_case = composition.build_generate_interview_questions_use_case(
+        AsyncMock(spec=CVRepositoryPort),
+        AsyncMock(spec=LLMAgentPort),
+    )
+
+    assert isinstance(use_case, GenerateInterviewQuestionsService)
 
 
 def test_build_optimize_use_case_fails_clearly_without_an_api_key(

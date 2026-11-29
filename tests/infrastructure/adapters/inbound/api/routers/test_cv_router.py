@@ -14,12 +14,21 @@ from src.application.ports.inbound.cv_upload_use_case import (
     CVUploadUseCase,
     FileUpload,
 )
+from src.application.ports.inbound.generate_interview_questions_use_case import (
+    GenerateInterviewQuestionsUseCase,
+)
 from src.application.ports.out.user_port import UserRepositoryPort
 from src.domain.cv_sections import CVSections
 from src.domain.cv_status import CVStatus
 from src.domain.entities.cv import CV
 from src.domain.entities.user import User
-from src.domain.errors import CVFailedError, CVNotFoundError, CVNotReadyError
+from src.domain.errors import (
+    CVFailedError,
+    CVNotFoundError,
+    CVNotReadyError,
+    InterviewGenerationError,
+)
+from src.domain.interview_questions import InterviewQuestion, InterviewQuestionSet
 from src.domain.optimized_cv import OptimizedCV
 from src.domain.personal_info import Location, PersonalInfo, ProfessionalLinks
 from src.domain.structured_cv import StructuredCV
@@ -31,6 +40,7 @@ from src.infrastructure.adapters.inbound.api.routers.cv_router import (
     get_cv_processing_task,
     get_cv_query_use_case,
     get_cv_upload_use_case,
+    get_generate_interview_questions_use_case,
 )
 from src.infrastructure.security import create_access_token
 from src.main import app
@@ -73,6 +83,22 @@ def _sections() -> CVSections:
         education="CS degree",
         certifications="AWS",
         languages="english, spanish",
+    )
+
+
+def _interview_questions() -> InterviewQuestionSet:
+    def questions(category: str) -> tuple[InterviewQuestion, ...]:
+        return tuple(
+            InterviewQuestion(
+                question=f"{category} {index}",
+                suggested_answer="Respuesta basada en el CV.",
+            )
+            for index in range(5)
+        )
+
+    return InterviewQuestionSet(
+        technical_questions=questions("técnica"),
+        behavioral_questions=questions("comportamiento"),
     )
 
 
@@ -127,11 +153,19 @@ def processing_task() -> AsyncMock:
 
 
 @pytest.fixture
+def interview_use_case() -> AsyncMock:
+    use_case = AsyncMock(spec=GenerateInterviewQuestionsUseCase)
+    use_case.execute.return_value = _interview_questions()
+    return use_case
+
+
+@pytest.fixture
 async def client(
     user_repository: AsyncMock,
     query_use_case: AsyncMock,
     upload_use_case: AsyncMock,
     optimization_use_case: AsyncMock,
+    interview_use_case: AsyncMock,
     processing_task: AsyncMock,
 ) -> AsyncIterator[AsyncClient]:
     app.dependency_overrides[get_user_repository] = lambda: user_repository
@@ -139,6 +173,9 @@ async def client(
     app.dependency_overrides[get_cv_upload_use_case] = lambda: upload_use_case
     app.dependency_overrides[get_cv_optimization_use_case] = lambda: (
         optimization_use_case
+    )
+    app.dependency_overrides[get_generate_interview_questions_use_case] = lambda: (
+        interview_use_case
     )
     app.dependency_overrides[get_cv_processing_task] = lambda: processing_task
     transport = ASGITransport(app=app)
@@ -553,3 +590,103 @@ async def test_optimize_rejects_an_empty_job_description(
 
     assert response.status_code == 422
     optimization_use_case.execute.assert_not_awaited()
+
+
+async def test_interview_questions_returns_five_of_each_category(
+    client: AsyncClient,
+    interview_use_case: AsyncMock,
+) -> None:
+    cv_id = uuid4()
+
+    response = await client.post(
+        f"/api/v1/cvs/{cv_id}/interview-questions",
+        headers=_auth_headers(),
+        json={"job_description": _JOB_DESCRIPTION},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["technical_questions"]) == 5
+    assert len(body["behavioral_questions"]) == 5
+    assert body["technical_questions"][0] == {
+        "question": "técnica 0",
+        "suggested_answer": "Respuesta basada en el CV.",
+    }
+    interview_use_case.execute.assert_awaited_once_with(
+        cv_id,
+        _USER_ID,
+        _JOB_DESCRIPTION,
+    )
+
+
+async def test_interview_questions_requires_authentication(client: AsyncClient) -> None:
+    response = await client.post(
+        f"/api/v1/cvs/{uuid4()}/interview-questions",
+        json={"job_description": _JOB_DESCRIPTION},
+    )
+
+    assert response.status_code == 401
+
+
+async def test_interview_questions_returns_404_for_an_unknown_cv(
+    client: AsyncClient,
+    interview_use_case: AsyncMock,
+) -> None:
+    interview_use_case.execute.side_effect = CVNotFoundError("The CV does not exist.")
+
+    response = await client.post(
+        f"/api/v1/cvs/{uuid4()}/interview-questions",
+        headers=_auth_headers(),
+        json={"job_description": _JOB_DESCRIPTION},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "The CV does not exist."}
+
+
+async def test_interview_questions_returns_409_when_the_cv_is_not_ready(
+    client: AsyncClient,
+    interview_use_case: AsyncMock,
+) -> None:
+    interview_use_case.execute.side_effect = CVNotReadyError("The CV is not ready.")
+
+    response = await client.post(
+        f"/api/v1/cvs/{uuid4()}/interview-questions",
+        headers=_auth_headers(),
+        json={"job_description": _JOB_DESCRIPTION},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["action_required"] == "WAIT_FOR_PARSING"
+
+
+async def test_interview_questions_returns_502_when_generation_fails(
+    client: AsyncClient,
+    interview_use_case: AsyncMock,
+) -> None:
+    interview_use_case.execute.side_effect = InterviewGenerationError("falló el LLM")
+
+    response = await client.post(
+        f"/api/v1/cvs/{uuid4()}/interview-questions",
+        headers=_auth_headers(),
+        json={"job_description": _JOB_DESCRIPTION},
+    )
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "detail": "No se pudieron generar las preguntas de entrevista."
+    }
+
+
+async def test_interview_questions_rejects_an_empty_job_description(
+    client: AsyncClient,
+    interview_use_case: AsyncMock,
+) -> None:
+    response = await client.post(
+        f"/api/v1/cvs/{uuid4()}/interview-questions",
+        headers=_auth_headers(),
+        json={"job_description": ""},
+    )
+
+    assert response.status_code == 422
+    interview_use_case.execute.assert_not_awaited()

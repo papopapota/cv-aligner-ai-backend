@@ -57,6 +57,7 @@ class LLMSettings(BaseSettings):
     analyzer_max_tokens: int | None = None
     writer_max_tokens: int | None = None
     auditor_max_tokens: int | None = None
+    interview_generator_max_tokens: int | None = None
     timeout_seconds: float = 60.0
 
     def max_tokens_by_role(self) -> dict[AgentRole, int]:
@@ -69,6 +70,8 @@ class LLMSettings(BaseSettings):
             overrides[AgentRole.WRITER] = self.writer_max_tokens
         if self.auditor_max_tokens is not None:
             overrides[AgentRole.AUDITOR] = self.auditor_max_tokens
+        if self.interview_generator_max_tokens is not None:
+            overrides[AgentRole.INTERVIEW_GENERATOR] = self.interview_generator_max_tokens
         return overrides
 
 

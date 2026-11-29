@@ -16,6 +16,9 @@ from src.application.ports.inbound.cv_upload_use_case import CVUploadUseCase
 from src.application.ports.inbound.extract_job_description_use_case import (
     ExtractJobDescriptionUseCase,
 )
+from src.application.ports.inbound.generate_interview_questions_use_case import (
+    GenerateInterviewQuestionsUseCase,
+)
 from src.application.ports.inbound.optimize_cv_use_case import OptimizeCVUseCase
 from src.application.ports.inbound.upload_cv_use_case import UploadCVUseCase
 from src.application.ports.out.cv_repository_port import CVRepositoryPort
@@ -31,6 +34,9 @@ from src.application.services.cv_query_service import CVQueryService
 from src.application.services.cv_upload_service import CVUploadService
 from src.application.services.extract_job_description_service import (
     ExtractJobDescriptionService,
+)
+from src.application.services.generate_interview_questions_service import (
+    GenerateInterviewQuestionsService,
 )
 from src.application.services.optimize_cv_service import OptimizeCVService
 from src.application.services.upload_cv_service import UploadCVService
@@ -174,6 +180,16 @@ def build_cv_repository(session: AsyncSession) -> CVRepositoryPort:
 
 def build_cv_query_use_case(repository: CVRepositoryPort) -> CVQueryUseCase:
     return CVQueryService(repository)
+
+
+def build_generate_interview_questions_use_case(
+    repository: CVRepositoryPort,
+    llm_agent: LLMAgentPort | None = None,
+) -> GenerateInterviewQuestionsUseCase:
+    return GenerateInterviewQuestionsService(
+        repository,
+        llm_agent if llm_agent is not None else build_llm_agent(),
+    )
 
 
 def build_cv_upload_use_case(

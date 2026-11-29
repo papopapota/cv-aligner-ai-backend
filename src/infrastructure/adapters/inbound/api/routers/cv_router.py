@@ -23,6 +23,9 @@ from src.application.ports.inbound.cv_upload_use_case import (
     CVUploadUseCase,
     FileUpload,
 )
+from src.application.ports.inbound.generate_interview_questions_use_case import (
+    GenerateInterviewQuestionsUseCase,
+)
 from src.application.ports.out.cv_repository_port import CVRepositoryPort
 from src.composition import (
     build_cv_optimization_use_case,
@@ -30,6 +33,7 @@ from src.composition import (
     build_cv_repository,
     build_cv_upload_use_case,
     build_file_storage,
+    build_generate_interview_questions_use_case,
     build_orchestrator,
     process_cv_in_background,
 )
@@ -41,6 +45,10 @@ from src.infrastructure.adapters.inbound.api.dto.cv_dto import (
     CVOptimizeResponse,
     CVStatusResponse,
     CVUploadResponse,
+)
+from src.infrastructure.adapters.inbound.api.dto.interview_questions_dto import (
+    InterviewQuestionsRequest,
+    InterviewQuestionsResponse,
 )
 from src.infrastructure.adapters.inbound.api.routers.auth_router import (
     get_current_user,
@@ -72,6 +80,12 @@ def get_cv_optimization_use_case(
     repository: CVRepositoryPort = Depends(get_cv_repository),
 ) -> CVOptimizationUseCase:
     return build_cv_optimization_use_case(repository, build_orchestrator())
+
+
+def get_generate_interview_questions_use_case(
+    repository: CVRepositoryPort = Depends(get_cv_repository),
+) -> GenerateInterviewQuestionsUseCase:
+    return build_generate_interview_questions_use_case(repository)
 
 
 def get_cv_processing_task() -> Callable[[UUID], Awaitable[None]]:
@@ -172,3 +186,24 @@ async def optimize_cv(
         payload.job_description,
     )
     return CVOptimizeResponse.from_domain(optimized)
+
+
+@router.post(
+    "/{cv_id}/interview-questions",
+    response_model=InterviewQuestionsResponse,
+    summary="Generate 5 technical and 5 behavioral interview questions",
+)
+async def generate_interview_questions(
+    cv_id: UUID,
+    payload: InterviewQuestionsRequest,
+    current_user: User = Depends(get_current_user),
+    use_case: GenerateInterviewQuestionsUseCase = Depends(
+        get_generate_interview_questions_use_case
+    ),
+) -> InterviewQuestionsResponse:
+    questions = await use_case.execute(
+        cv_id,
+        current_user.id,
+        payload.job_description,
+    )
+    return InterviewQuestionsResponse.from_domain(questions)
