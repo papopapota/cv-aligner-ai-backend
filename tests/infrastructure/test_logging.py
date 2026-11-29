@@ -8,7 +8,9 @@ from src.infrastructure.logging import (
     ACCESS_LOG_FORMAT,
     DATE_FORMAT,
     LOG_FORMAT,
+    PLAIN_LOG_FORMAT,
     RequestIdFilter,
+    RequestIdFormatter,
     UTCAccessFormatter,
     UTCFormatter,
     bind_request_id,
@@ -18,36 +20,47 @@ from src.infrastructure.logging import (
 )
 
 
-def test_request_id_filter_injects_a_uuid_when_missing() -> None:
-    record = logging.LogRecord(
+def _record(message: str = "mensaje") -> logging.LogRecord:
+    return logging.LogRecord(
         "tests.logging",
         logging.INFO,
         __file__,
         1,
-        "mensaje",
+        message,
         (),
         None,
     )
 
-    assert RequestIdFilter().filter(record) is True
-    assert str(uuid.UUID(record.request_id)) == record.request_id
+
+def test_request_id_filter_does_not_inject_an_id_outside_a_request() -> None:
+    token = request_id_var.set(None)
+    record = _record()
+    try:
+        assert RequestIdFilter().filter(record) is True
+        assert not hasattr(record, "request_id")
+    finally:
+        request_id_var.reset(token)
+
+
+def test_request_id_filter_injects_a_uuid_when_bound() -> None:
+    token = bind_request_id()
+    record = _record()
+    try:
+        assert RequestIdFilter().filter(record) is True
+        assert str(uuid.UUID(record.request_id)) == record.request_id
+    finally:
+        reset_request_id(token)
 
 
 def test_request_id_filter_preserves_an_explicit_id() -> None:
-    record = logging.LogRecord(
-        "tests.logging",
-        logging.INFO,
-        __file__,
-        1,
-        "mensaje",
-        (),
-        None,
-    )
+    token = bind_request_id()
+    record = _record()
     record.request_id = "manual"
-
-    RequestIdFilter().filter(record)
-
-    assert record.request_id == "manual"
+    try:
+        RequestIdFilter().filter(record)
+        assert record.request_id == "manual"
+    finally:
+        reset_request_id(token)
 
 
 def test_bind_request_id_is_scoped_and_unique() -> None:
@@ -55,36 +68,54 @@ def test_bind_request_id_is_scoped_and_unique() -> None:
     token = bind_request_id()
     during = request_id_var.get()
     try:
-        assert during != before
+        assert before is None
+        assert during is not None
         assert str(uuid.UUID(during)) == during
     finally:
         reset_request_id(token)
 
-    assert request_id_var.get() == before
+    assert request_id_var.get() is None
 
 
-def test_utc_formatter_renders_date_time_seconds_and_request_id() -> None:
-    record = logging.LogRecord(
-        "tests.logging",
-        logging.INFO,
-        __file__,
-        1,
-        "hola %s",
-        ("mundo",),
-        None,
+def test_request_id_formatter_uses_the_plain_format_without_an_id() -> None:
+    record = _record("hola %s")
+    record.msg = "hola %s"
+    record.args = ("mundo",)
+    record.created = 0.0
+
+    formatted = RequestIdFormatter(LOG_FORMAT, DATE_FORMAT, PLAIN_LOG_FORMAT).format(
+        record
     )
+
+    assert formatted == "1970-01-01 00:00:00 UTC INFO tests.logging: hola mundo"
+
+
+def test_request_id_formatter_uses_the_request_format_when_an_id_exists() -> None:
+    record = _record("hola")
+    record.created = 0.0
+    record.request_id = "id-fijo"
+
+    formatted = RequestIdFormatter(LOG_FORMAT, DATE_FORMAT, PLAIN_LOG_FORMAT).format(
+        record
+    )
+
+    assert formatted == (
+        "1970-01-01 00:00:00 UTC [request_id=id-fijo] "
+        "INFO tests.logging: hola"
+    )
+
+
+def test_utc_formatter_still_accepts_an_explicit_request_id() -> None:
+    record = _record("hola")
     record.created = 0.0
     record.request_id = "id-fijo"
 
     formatted = UTCFormatter(LOG_FORMAT, DATE_FORMAT).format(record)
 
-    assert formatted == (
-        "1970-01-01 00:00:00 UTC [request_id=id-fijo] "
-        "INFO tests.logging: hola mundo"
-    )
+    assert "[request_id=id-fijo]" in formatted
 
 
-def test_utc_access_formatter_renders_uvicorn_fields() -> None:
+def test_utc_access_formatter_renders_uvicorn_fields_without_an_id() -> None:
     record = logging.LogRecord(
         "uvicorn.access",
         logging.INFO,
@@ -95,7 +126,6 @@ def test_utc_access_formatter_renders_uvicorn_fields() -> None:
         None,
     )
     record.created = 0.0
-    record.request_id = "id-fijo"
 
     formatted = UTCAccessFormatter(
         ACCESS_LOG_FORMAT,
@@ -104,12 +134,12 @@ def test_utc_access_formatter_renders_uvicorn_fields() -> None:
     ).format(record)
 
     assert formatted == (
-        "1970-01-01 00:00:00 UTC [request_id=id-fijo] INFO uvicorn.access: "
+        '1970-01-01 00:00:00 UTC INFO uvicorn.access: '
         '127.0.0.1:1234 - "GET /health HTTP/1.1" 200 OK'
     )
 
 
-def test_configure_logging_adds_one_filtered_handler() -> None:
+def test_configure_logging_uses_a_conditional_formatter() -> None:
     root = logging.getLogger()
     original_handlers = list(root.handlers)
     original_level = root.level
@@ -121,14 +151,14 @@ def test_configure_logging_adds_one_filtered_handler() -> None:
         assert root.level == logging.DEBUG
         assert len(root.handlers) == 1
         handler = root.handlers[0]
-        assert isinstance(handler.formatter, UTCFormatter)
+        assert isinstance(handler.formatter, RequestIdFormatter)
         assert any(isinstance(item, RequestIdFilter) for item in handler.filters)
     finally:
         root.handlers = original_handlers
         root.setLevel(original_level)
 
 
-def test_uvicorn_log_config_is_valid_and_uses_the_request_id_filter() -> None:
+def test_uvicorn_log_config_keeps_system_logs_plain() -> None:
     config_path = (
         Path(__file__).parents[2] / "src" / "infrastructure" / "logging_config.json"
     )
@@ -139,8 +169,13 @@ def test_uvicorn_log_config_is_valid_and_uses_the_request_id_filter() -> None:
     assert config["filters"]["request_id"]["()"] == (
         "src.infrastructure.logging.RequestIdFilter"
     )
-    assert config["formatters"]["default"]["format"] == logging_support.LOG_FORMAT
+    assert config["formatters"]["default"]["()"] == (
+        "src.infrastructure.logging.RequestIdFormatter"
+    )
+    assert config["formatters"]["default"]["format"] == LOG_FORMAT
+    assert config["formatters"]["default"]["plain_format"] == PLAIN_LOG_FORMAT
     assert config["formatters"]["access"]["format"] == logging_support.ACCESS_LOG_FORMAT
     assert config["formatters"]["access"]["()"] == (
         "src.infrastructure.logging.UTCAccessFormatter"
     )
+    assert "filters" not in config["handlers"]["access"]
