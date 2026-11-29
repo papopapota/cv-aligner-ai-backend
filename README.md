@@ -50,13 +50,19 @@ uv run uvicorn src.main:app --reload --log-config src/infrastructure/logging_con
 
 La app queda disponible en `http://127.0.0.1:8000`, con la documentación interactiva en `/docs`.
 
-Los logs incluyen fecha y hora UTC con segundos y un `request_id` con UUID v4 compartido por todas las líneas de una petición, por ejemplo:
+Los logs incluyen fecha y hora UTC con segundos. El `request_id` con UUID v4 solo aparece en los logs emitidos por la app durante peticiones a `/api/v1/*` o `/health`, y se comparte entre todas las líneas de esa petición:
 
 ```text
-2026-11-24 15:30:45 UTC [request_id=8c2f4d24-8f7a-4d9e-9f1c-2f3a4b5c6d7e] INFO src.main: mensaje
+2026-11-24 15:30:45 UTC [request_id=8c2f4d24-8f7a-4d9e-9f1c-2f3a4b5c6d7e] INFO src.infrastructure...: mensaje
 ```
 
-El UUID se genera por petición y no se devuelve en la respuesta HTTP.
+Los logs de arranque, lifespan, `/docs`, `/openapi.json` y los access logs de uvicorn se emiten sin `request_id`:
+
+```text
+2026-11-24 15:30:45 UTC INFO uvicorn.server: Uvicorn running on http://127.0.0.1:8000
+```
+
+El UUID no se devuelve en la respuesta HTTP.
 
 ```bash
 curl http://127.0.0.1:8000/health
@@ -79,6 +85,7 @@ Copia `.env.example` a `.env` (el `.env` no se commitea):
 | `LLM_ANALYZER_MAX_TOKENS` | Tope del analyzer. No definida → `LLM_MAX_TOKENS`. |
 | `LLM_WRITER_MAX_TOKENS` | Tope del writer. No definida → `LLM_MAX_TOKENS`. |
 | `LLM_AUDITOR_MAX_TOKENS` | Tope del auditor. No definida → `LLM_MAX_TOKENS`. |
+| `LLM_INTERVIEW_GENERATOR_MAX_TOKENS` | Tope del generador de preguntas de entrevista. No definida → `LLM_MAX_TOKENS`. |
 | `LLM_TIMEOUT_SECONDS` | Timeout por llamada en segundos. |
 | `AUDIT_VARIANCE_THRESHOLD` | Umbral de varianza del auditor (0..1, default 0.45). Por encima, el writer se reintenta. |
 
@@ -92,7 +99,7 @@ Copia `.env.example` a `.env` (el `.env` no se commitea):
 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | Vida del refresh token en días (7 por defecto). |
 | `CORS_ORIGINS` | Orígenes permitidos, separados por coma (`http://localhost:3000,http://127.0.0.1:3000` por defecto). |
 
-El adaptador (`OpenAILLMAgentAdapter`) envía mensajes `system` por rol (extractor/analyzer/writer/auditor) con temperatura distinta por rol. El auditor evalúa tanto el CV original como el optimizado y responde JSON con `factual_drift_score` (invenciones frente al original) y `gap_score` (carencias frente a la oferta), además de `reason`, `reason_items`, `missing_evidenced` y `missing_not_evidenced`. El primero se calcula una sola vez en paralelo con las fases de extracción y análisis; el segundo se recalcula en cada intento. Si el modelo devuelve texto libre, el grafo usa el primer número como fallback para ambas señales.
+El adaptador (`OpenAILLMAgentAdapter`) envía mensajes `system` por rol (extractor/analyzer/writer/auditor/interview_generator) con temperatura distinta por rol. El auditor evalúa tanto el CV original como el optimizado y responde JSON con `factual_drift_score` (invenciones frente al original) y `gap_score` (carencias frente a la oferta), además de `reason`, `reason_items`, `missing_evidenced` y `missing_not_evidenced`. El primero se calcula una sola vez en paralelo con las fases de extracción y análisis; el segundo se recalcula en cada intento. Si el modelo devuelve texto libre, el grafo usa el primer número como fallback para ambas señales.
 
 `optimized_variance_score` expone la deriva factual y `optimized_gap_score` las carencias. En cada reintento el writer recibe el CV optimizado anterior, el desglose de IC, las variaciones por dimensión y el feedback estructurado del auditor. Solo se reintenta si el feedback cambia; el adaptador registra por log varianza, gap, motivo de reintento y firma del feedback (nivel INFO/WARNING) para diagnosticar la convergencia.
 
@@ -200,6 +207,7 @@ El orquestador incluye un nodo `indexer` que, en paralelo con la extracción, su
 | GET | `/api/v1/cvs/{cv_id}` | Consulta el estado/procesamiento de un CV | Estado del CV |
 | GET | `/api/v1/cvs/{cv_id}/content` | Devuelve el texto extraído; opcionalmente el JSON estructurado | Contenido del CV |
 | POST | `/api/v1/cvs/{cv_id}/optimize` | Optimiza un CV ya parseado contra una oferta | CV optimizado |
+| POST | `/api/v1/cvs/{cv_id}/interview-questions` | Genera 5 preguntas técnicas y 5 de comportamiento con respuesta sugerida desde el CV y la oferta | Preguntas de entrevista |
 | GET | `/api/v1/applications` | Lista las postulaciones del usuario autenticado | Array de postulaciones |
 | POST | `/api/v1/applications` | Crea una postulación para el usuario autenticado | Postulación creada (`201`) |
 | PATCH | `/api/v1/applications/{id}/status` | Actualiza el estado de una postulación | Postulación actualizada |
@@ -439,6 +447,37 @@ También se acepta el alias `job_description_text`. La respuesta incluye la cabe
 El optimizador solo recibe los datos técnicos (`summary`, skills, experiencia, proyectos, educación, certificaciones, idiomas); la información personal se reinserta después sin pasar por el LLM. `optimized_body` se ensambla de forma determinista desde `optimized_sections` y `optimized_content` añade la cabecera personal, por lo que ambos son consistentes con las secciones. Si el CV no está listo devuelve `409` con `action_required: "WAIT_FOR_PARSING"`; si falló, `409` con `error_code` y `action_required: "REUPLOAD_CV"`; si no existe o es de otro usuario, `404`. Un `job_description` vacío devuelve `422`.
 
 > **Nota:** el pipeline llama a un LLM real compatible OpenAI (SDK `openai`). Requiere `LLM_API_KEY` en `.env`; si no está configurada, la app no arranca. Para desarrollo sin clave, apunta `LLM_BASE_URL` a un servidor local como Ollama o LM Studio.
+
+#### `POST /api/v1/cvs/{cv_id}/interview-questions`
+
+Genera 10 preguntas de entrevista en español (5 técnicas y 5 de comportamiento) con una respuesta sugerida para cada una, a partir del CV parseado y de la descripción del puesto. Requiere JWT y que el CV esté en `PARSED`.
+
+```http
+POST /api/v1/cvs/2f4c9d8e-7a5b-4c1d-9e0f-123456789abc/interview-questions
+Content-Type: application/json
+Authorization: Bearer <access_token>
+
+{ "job_description": "Buscamos Python developer con FastAPI y PostgreSQL." }
+```
+
+```json
+{
+  "technical_questions": [
+    {
+      "question": "¿Cómo estructuraste tu último servicio con FastAPI?",
+      "suggested_answer": "En el proyecto cv-aligner diseñé endpoints asíncronos con FastAPI y validación Pydantic…"
+    }
+  ],
+  "behavioral_questions": [
+    {
+      "question": "Cuéntame una situación en la que tuviste que resolver un problema de rendimiento.",
+      "suggested_answer": "Situación: … Tarea: … Acción: … Resultado: …"
+    }
+  ]
+}
+```
+
+Cada array contiene exactamente 5 objetos con `question` y `suggested_answer`. El prompt usa solo las secciones técnicas del CV (sin información personal) y exige respuestas fundamentadas, sin inventar experiencia. Un `job_description` vacío o de más de 20.000 caracteres devuelve `422`; si el CV no existe o es de otro usuario, `404`; si no está listo o falló, `409`; si el LLM falla o devuelve un JSON inválido, `502` con un mensaje genérico.
 
 ## Arquitectura
 
