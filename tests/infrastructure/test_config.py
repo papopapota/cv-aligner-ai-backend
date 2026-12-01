@@ -87,9 +87,9 @@ def test_match_scoring_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = MatchScoringSettings(_env_file=None)  # type: ignore[call-arg]
 
     assert settings.target_ic == DEFAULT_IC_TARGET
-    assert settings.weight_ncos == 0.60
-    assert settings.weight_ntfidf == 0.35
-    assert settings.weight_neuc == 0.05
+    assert settings.weight_ncos == 0.75
+    assert settings.weight_ntfidf == 0.15
+    assert settings.weight_neuc == 0.10
     assert settings.embedding_model == "text-embedding-3-small"
 
 

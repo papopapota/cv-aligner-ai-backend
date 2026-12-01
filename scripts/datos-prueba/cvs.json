@@ -1,0 +1,14 @@
+[
+    {
+        "cv_id": "3c98e54f-99ae-4ba1-bed0-cc6723dfa257",
+        "label": "muy_bueno"
+    },
+    {
+        "cv_id": "63d0ab1d-3927-4b72-93c0-5deaa08bb7d0",
+        "label": "intermedio"
+    },
+    {
+        "cv_id": "4696dc41-d9a3-45f0-8aa5-f7d7fb8f9876",
+        "label": "malo"
+    }
+]
