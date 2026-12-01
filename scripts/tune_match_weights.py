@@ -50,6 +50,24 @@ DEFAULT_CONFIGS: tuple[WeightConfig, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class CVTarget:
+    cv_id: str
+    label: str
+
+
+@dataclass
+class CVSummary:
+    cv_id: str
+    label: str
+    successful: int
+    failed: int
+    metrics: dict[str, dict[str, float]]
+    pass_rate: float
+    variance_ok_rate: float
+    runs: list[dict[str, Any]]
+
+
 @dataclass
 class ConfigSummary:
     config: WeightConfig
@@ -59,6 +77,7 @@ class ConfigSummary:
     pass_rate: float
     variance_ok_rate: float
     runs: list[dict[str, Any]]
+    per_cv: list[CVSummary]
 
 
 class OptimizeHTTPError(RuntimeError):
@@ -77,7 +96,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--cv-id",
-        help="UUID del CV a optimizar. Requerido salvo con --from-report.",
+        action="append",
+        help="UUID del CV. Repetible. Requerido salvo con --from-report.",
+    )
+    parser.add_argument(
+        "--cvs-file",
+        type=Path,
+        help="JSON con CVs: [{'cv_id':'...','label':'muy_bueno'}, ...].",
     )
     parser.add_argument(
         "--job-description-file",
@@ -97,7 +122,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--service", default="api", help="Servicio de Compose que ejecuta la app.")
     parser.add_argument("--host-port", type=int, default=18080, help="Puerto local publicado.")
-    parser.add_argument("--runs", type=int, default=5, help="Llamadas por configuración.")
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=5,
+        help="Llamadas por CV por configuración.",
+    )
     parser.add_argument("--configs", type=Path, help="JSON con configuraciones personalizadas.")
     parser.add_argument(
         "--from-report",
@@ -167,48 +197,218 @@ def load_configs(path: Path | None) -> list[WeightConfig]:
     return configs
 
 
+def load_cvs(args: argparse.Namespace) -> list[CVTarget]:
+    targets: list[CVTarget] = []
+    if args.cvs_file:
+        raw = json.loads(args.cvs_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, list) or not raw:
+            raise ValueError(f"{args.cvs_file} debe contener una lista no vacía de CVs.")
+        for index, item in enumerate(raw, start=1):
+            if not isinstance(item, dict):
+                raise ValueError(f"cv #{index}: cada entrada debe ser un objeto JSON.")
+            cv_id = str(item.get("cv_id", "")).strip()
+            label = str(item.get("label", "")).strip() or f"cv-{index}"
+            if not cv_id:
+                raise ValueError(f"cv #{index}: falta cv_id.")
+            targets.append(CVTarget(cv_id=cv_id, label=label))
+    for index, cv_id in enumerate(args.cv_id or [], start=len(targets) + 1):
+        normalized = cv_id.strip()
+        if not normalized:
+            raise ValueError(f"--cv-id #{index}: valor vacío.")
+        targets.append(CVTarget(cv_id=normalized, label=f"cv-{index}"))
+    if not targets:
+        raise ValueError("Falta --cv-id o --cvs-file (o usa --from-report).")
+    seen_ids: set[str] = set()
+    seen_labels: set[str] = set()
+    for target in targets:
+        if target.cv_id in seen_ids:
+            raise ValueError(f"cv_id duplicado: {target.cv_id}")
+        if target.label in seen_labels:
+            raise ValueError(f"label duplicado: {target.label}")
+        seen_ids.add(target.cv_id)
+        seen_labels.add(target.label)
+    return targets
+
+
+def _recompute_metrics(
+    runs: list[dict[str, Any]],
+    variance_threshold: float,
+) -> tuple[dict[str, dict[str, float]], float, float, int, int]:
+    metrics: dict[str, dict[str, float]] = {}
+    for field in METRIC_FIELDS:
+        values = [
+            float(run["metrics"][field])
+            for run in runs
+            if run.get("ok")
+            and isinstance(run.get("metrics", {}).get(field), (int, float))
+            and not isinstance(run["metrics"][field], bool)
+        ]
+        if not values:
+            metrics[field] = {}
+            continue
+        metrics[field] = {
+            "mean": statistics.fmean(values),
+            "median": statistics.median(values),
+            "min": min(values),
+            "max": max(values),
+            "stdev": statistics.stdev(values) if len(values) > 1 else 0.0,
+        }
+    successful = sum(1 for run in runs if run.get("ok"))
+    failed = len(runs) - successful
+    within = sum(1 for run in runs if run.get("metrics", {}).get("is_within_threshold") is True)
+    variance_ok = sum(
+        1
+        for run in runs
+        if run.get("ok")
+        and isinstance(
+            run.get("metrics", {}).get("optimized_variance_score"),
+            (int, float),
+        )
+        and run["metrics"]["optimized_variance_score"] <= variance_threshold
+    )
+    pass_rate = within / len(runs) if runs else 0.0
+    variance_ok_rate = variance_ok / len(runs) if runs else 0.0
+    return metrics, pass_rate, variance_ok_rate, successful, failed
+
+
+def _summarize_cv(
+    cv: CVTarget,
+    runs: list[dict[str, Any]],
+    variance_threshold: float,
+) -> CVSummary:
+    metrics, pass_rate, variance_ok_rate, successful, failed = _recompute_metrics(
+        runs, variance_threshold
+    )
+    return CVSummary(
+        cv_id=cv.cv_id,
+        label=cv.label,
+        successful=successful,
+        failed=failed,
+        metrics=metrics,
+        pass_rate=pass_rate,
+        variance_ok_rate=variance_ok_rate,
+        runs=runs,
+    )
+
+
+def _aggregate_metrics(per_cv: list[CVSummary]) -> dict[str, dict[str, float]]:
+    metrics: dict[str, dict[str, float]] = {}
+    for field in METRIC_FIELDS:
+        means = [
+            cv.metrics[field]["mean"]
+            for cv in per_cv
+            if cv.successful and cv.metrics.get(field, {}).get("mean") is not None
+        ]
+        if not means:
+            metrics[field] = {}
+            continue
+        metrics[field] = {
+            "mean": statistics.fmean(means),
+            "median": statistics.median(means),
+            "min": min(means),
+            "max": max(means),
+            "stdev": statistics.stdev(means) if len(means) > 1 else 0.0,
+        }
+    return metrics
+
+
+def summarize(
+    config: WeightConfig,
+    cvs: list[CVTarget],
+    runs: list[dict[str, Any]],
+    variance_threshold: float,
+) -> ConfigSummary:
+    per_cv: list[CVSummary] = []
+    for cv in cvs:
+        cv_runs = [run for run in runs if run.get("cv_id") == cv.cv_id]
+        per_cv.append(_summarize_cv(cv, cv_runs, variance_threshold))
+    active = [cv for cv in per_cv if cv.successful]
+    return ConfigSummary(
+        config=config,
+        successful=sum(cv.successful for cv in per_cv),
+        failed=sum(cv.failed for cv in per_cv),
+        metrics=_aggregate_metrics(per_cv),
+        pass_rate=statistics.fmean([cv.pass_rate for cv in active]) if active else 0.0,
+        variance_ok_rate=(
+            statistics.fmean([cv.variance_ok_rate for cv in active]) if active else 0.0
+        ),
+        runs=runs,
+        per_cv=per_cv,
+    )
+
+
 def load_report(
     path: Path,
     variance_threshold: float,
-) -> tuple[list[ConfigSummary], int, str | None]:
+) -> tuple[list[ConfigSummary], int, list[CVTarget]]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     raw_summaries = payload.get("summaries")
     if not isinstance(raw_summaries, list) or not raw_summaries:
         raise ValueError(f"{path} no contiene resúmenes reutilizables.")
+    raw_cvs = payload.get("cvs")
+    if not isinstance(raw_cvs, list) or not raw_cvs:
+        raw_cvs = [{"cv_id": payload.get("cv_id", "unknown"), "label": "cv"}]
+    cvs = [CVTarget(str(item.get("cv_id", "")), str(item.get("label", "cv"))) for item in raw_cvs]
     summaries: list[ConfigSummary] = []
     for index, item in enumerate(raw_summaries, start=1):
         try:
             config = WeightConfig(**item["config"])
             runs = item["runs"]
-            metrics = item["metrics"]
-            within = item.get("variance_ok_rate")
-            if within is None:
-                ok = sum(
-                    1
-                    for run in runs
-                    if run.get("ok")
-                    and isinstance(
-                        run.get("metrics", {}).get("optimized_variance_score"),
-                        (int, float),
+            for run in runs:
+                run.setdefault("cv_id", cvs[0].cv_id)
+                run.setdefault("label", cvs[0].label)
+            raw_per_cv = item.get("per_cv")
+            if isinstance(raw_per_cv, list) and raw_per_cv:
+                per_cv = []
+                for cv_item in raw_per_cv:
+                    cv = CVTarget(str(cv_item["cv_id"]), str(cv_item.get("label", "cv")))
+                    cv_runs = [run for run in runs if run.get("cv_id") == cv.cv_id]
+                    if "metrics" in cv_item and "successful" in cv_item:
+                        per_cv.append(
+                            CVSummary(
+                                cv_id=cv.cv_id,
+                                label=cv.label,
+                                successful=int(cv_item["successful"]),
+                                failed=int(cv_item["failed"]),
+                                metrics=cv_item["metrics"],
+                                pass_rate=float(cv_item.get("pass_rate", 0.0)),
+                                variance_ok_rate=float(cv_item.get("variance_ok_rate", 0.0)),
+                                runs=cv_item.get("runs", cv_runs),
+                            )
+                        )
+                    else:
+                        per_cv.append(_summarize_cv(cv, cv_runs, variance_threshold))
+            else:
+                per_cv = [
+                    _summarize_cv(
+                        cv,
+                        [r for r in runs if r.get("cv_id") == cv.cv_id],
+                        variance_threshold,
                     )
-                    and run["metrics"]["optimized_variance_score"] <= variance_threshold
-                )
-                within = ok / len(runs) if runs else 0.0
+                    for cv in cvs
+                ]
+            active = [cv for cv in per_cv if cv.successful]
             summaries.append(
                 ConfigSummary(
                     config=config,
-                    successful=int(item["successful"]),
-                    failed=int(item["failed"]),
-                    metrics=metrics,
-                    pass_rate=float(item["pass_rate"]),
-                    variance_ok_rate=float(within),
+                    successful=sum(cv.successful for cv in per_cv),
+                    failed=sum(cv.failed for cv in per_cv),
+                    metrics=_aggregate_metrics(per_cv),
+                    pass_rate=(
+                        statistics.fmean([cv.pass_rate for cv in active]) if active else 0.0
+                    ),
+                    variance_ok_rate=(
+                        statistics.fmean([cv.variance_ok_rate for cv in active])
+                        if active
+                        else 0.0
+                    ),
                     runs=runs,
+                    per_cv=per_cv,
                 ),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"resumen #{index} inválido en {path}: {exc}") from None
-    cv_id = payload.get("cv_id")
-    return summaries, int(payload.get("runs_per_config", 0)), cv_id
+    return summaries, int(payload.get("runs_per_config", 0)), cvs
 
 
 def validate_config(config: WeightConfig) -> None:
@@ -355,51 +555,7 @@ def collect_metrics(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def summarize(
-    config: WeightConfig,
-    runs: list[dict[str, Any]],
-    variance_threshold: float,
-) -> ConfigSummary:
-    metrics: dict[str, dict[str, float]] = {}
-    for field in METRIC_FIELDS:
-        values = [
-            float(run["metrics"][field])
-            for run in runs
-            if run.get("ok")
-            and isinstance(run.get("metrics", {}).get(field), (int, float))
-            and not isinstance(run["metrics"][field], bool)
-        ]
-        if not values:
-            metrics[field] = {}
-            continue
-        metrics[field] = {
-            "mean": statistics.fmean(values),
-            "median": statistics.median(values),
-            "min": min(values),
-            "max": max(values),
-            "stdev": statistics.stdev(values) if len(values) > 1 else 0.0,
-        }
-    successful = sum(1 for run in runs if run.get("ok"))
-    within = sum(1 for run in runs if run.get("metrics", {}).get("is_within_threshold") is True)
-    variance_ok = sum(
-        1
-        for run in runs
-        if run.get("ok")
-        and isinstance(
-            run.get("metrics", {}).get("optimized_variance_score"),
-            (int, float),
-        )
-        and run["metrics"]["optimized_variance_score"] <= variance_threshold
-    )
-    return ConfigSummary(
-        config=config,
-        successful=successful,
-        failed=len(runs) - successful,
-        metrics=metrics,
-        pass_rate=within / len(runs) if runs else 0.0,
-        variance_ok_rate=variance_ok / len(runs) if runs else 0.0,
-        runs=runs,
-    )
+
 
 
 def mean_of(summary: ConfigSummary, field: str) -> float:
@@ -464,6 +620,26 @@ def print_report(
             f"{summary.pass_rate * 100:>5.0f}% "
             f"{formatted(summary.metrics['writer_attempts'].get('mean')):>8}",
         )
+    cvs = summaries[0].per_cv if summaries else []
+    if len(cvs) > 1:
+        print()
+        cv_header = (
+            f"{'config':<12} {'cv':<14} {'ok':>5} {'ic':>8} {'var':>8} "
+            f"{'gap':>7} {'pass%':>6} {'int':>5}"
+        )
+        print(cv_header)
+        print("-" * len(cv_header))
+        for summary in summaries:
+            for cv in summary.per_cv:
+                print(
+                    f"{summary.config.name:<12} {cv.label:<14} "
+                    f"{cv.successful}/{len(cv.runs):<3} "
+                    f"{formatted(cv.metrics['optimized_ic'].get('mean')):>8} "
+                    f"{formatted(cv.metrics['optimized_variance_score'].get('mean')):>8} "
+                    f"{formatted(cv.metrics['optimized_gap_score'].get('mean')):>7} "
+                    f"{cv.pass_rate * 100:>5.0f}% "
+                    f"{formatted(cv.metrics['writer_attempts'].get('mean')):>5}",
+                )
     print()
     if gates_ranking:
         names = ", ".join(summary.config.name for summary in gates_ranking)
@@ -485,22 +661,25 @@ def write_reports(
     summaries: list[ConfigSummary],
     gates_ranking: list[ConfigSummary],
     quality_ranking: list[ConfigSummary],
-    runs_per_config: int,
+    runs_per_cv: int,
     variance_threshold: float,
-    cv_id: str | None,
+    cvs: list[CVTarget],
 ) -> None:
     generated_at = datetime.now(timezone.utc).isoformat()
     notes = [
         "El IC y pass_rate se calculan con los pesos evaluados; "
         "no son comparables entre configs.",
+        "El ranking agregado usa la media de medias por CV (peso igual).",
         "El ranking de calidad usa métricas post-selección: varianza e intentos "
         "dependen del gate de IC; gap queda ligado al texto elegido.",
         "Mantener IC como contexto, no como criterio principal de comparación.",
     ]
     payload = {
         "generated_at": generated_at,
-        "cv_id": cv_id,
-        "runs_per_config": runs_per_config,
+        "cvs": [asdict(cv) for cv in cvs],
+        "cv_id": cvs[0].cv_id if len(cvs) == 1 else None,
+        "runs_per_cv": runs_per_cv,
+        "runs_per_config_total": runs_per_cv * len(cvs),
         "variance_threshold": variance_threshold,
         "service": args.service,
         "summaries": [asdict(summary) for summary in summaries],
@@ -515,9 +694,12 @@ def write_reports(
         "# Reporte de pesos MATCH_WEIGHT",
         "",
         f"- Generado: {generated_at}",
-        f"- CV: `{cv_id or '-'}`",
-        f"- Llamadas por configuración: {runs_per_config}",
+        f"- CVs: {', '.join(f'`{cv.label}`' for cv in cvs)}",
+        f"- Llamadas por CV/config: {runs_per_cv}",
+        f"- Llamadas por config (total): {runs_per_cv * len(cvs)}",
         f"- Umbral de varianza: {variance_threshold:.2f}",
+        "",
+        "## Agregado por configuración",
         "",
         "| config | ncos | ntfidf | neuc | ok | IC | Var | VarOK% | Gap | Pass% | Intentos |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -534,6 +716,27 @@ def write_reports(
             f"{summary.pass_rate * 100:.0f}% | "
             f"{formatted(summary.metrics['writer_attempts'].get('mean'))} |",
         )
+    if len(cvs) > 1:
+        lines.extend(
+            [
+                "",
+                "## Detalle por CV",
+                "",
+                "| config | cv | ok | IC | Var | Gap | Pass% | Intentos |",
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for summary in summaries:
+            for cv in summary.per_cv:
+                lines.append(
+                    f"| {summary.config.name} | {cv.label} | "
+                    f"{cv.successful}/{len(cv.runs)} | "
+                    f"{formatted(cv.metrics['optimized_ic'].get('mean'))} | "
+                    f"{formatted(cv.metrics['optimized_variance_score'].get('mean'))} | "
+                    f"{formatted(cv.metrics['optimized_gap_score'].get('mean'))} | "
+                    f"{cv.pass_rate * 100:.0f}% | "
+                    f"{formatted(cv.metrics['writer_attempts'].get('mean'))} |",
+                )
     for title, ranking in (
         ("Ranking gates/IC (heurístico)", gates_ranking),
         ("Ranking calidad (varianza/gap/intentos)", quality_ranking),
@@ -551,15 +754,25 @@ def write_reports(
     print(f"Reportes: {json_path} y {args.output}.md")
 
 
-def print_dry_run(args: argparse.Namespace, configs: list[WeightConfig]) -> None:
+def print_dry_run(
+    args: argparse.Namespace,
+    configs: list[WeightConfig],
+    cvs: list[CVTarget],
+) -> None:
     print("dry-run: no se ejecuta Docker ni HTTP; el token no se muestra.")
-    print(f"Endpoint: http://127.0.0.1:{args.host_port}/api/v1/cvs/{args.cv_id}/optimize")
-    print(f"Llamadas por configuración: {args.runs}")
+    total = len(configs) * len(cvs) * args.runs
+    print(f"CVs: {', '.join(f'{cv.label}={cv.cv_id}' for cv in cvs)}")
+    print(f"Llamadas por CV/config: {args.runs} | Total: {total}")
     for index, config in enumerate(configs, start=1):
         name = f"cv-weight-tune-{os.getpid()}-{index}"
         print()
         print(f"[{index}] {config.name}: {config.env()}")
         print(shlex.join(build_compose_command(args, config, name)))
+        for cv in cvs:
+            print(
+                f"  POST http://127.0.0.1:{args.host_port}/api/v1/cvs/{cv.cv_id}/optimize "
+                f"[{cv.label}] x{args.runs}"
+            )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -569,15 +782,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.from_report:
             if args.dry_run:
                 raise ValueError("--dry-run no aplica con --from-report.")
-            summaries, runs_per_config, cv_id = load_report(
-                args.from_report,
-                variance_threshold,
-            )
+            summaries, runs_per_cv, cvs = load_report(args.from_report, variance_threshold)
         else:
-            if not args.cv_id:
-                raise ValueError("Falta --cv-id (o usa --from-report).")
             if not args.job_description_file:
                 raise ValueError("Falta --job-description-file (o usa --from-report).")
+            cvs = load_cvs(args)
             configs = load_configs(args.configs)
             for config in configs:
                 validate_config(config)
@@ -586,7 +795,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.timeout <= 0 or args.start_timeout <= 0:
                 raise ValueError("Los timeouts deben ser positivos.")
             if args.dry_run:
-                print_dry_run(args, configs)
+                print_dry_run(args, configs, cvs)
                 return 0
             job_description = load_job_description(args.job_description_file)
             token = resolve_token(args)
@@ -599,18 +808,14 @@ def main(argv: list[str] | None = None) -> int:
         quality_ranking = rank_quality(summaries)
         print_report(summaries, gates_ranking, quality_ranking)
         write_reports(
-            args,
-            summaries,
-            gates_ranking,
-            quality_ranking,
-            runs_per_config,
-            variance_threshold,
-            cv_id,
+            args, summaries, gates_ranking, quality_ranking, runs_per_cv, variance_threshold, cvs
         )
         return 0
 
     base_url = f"http://127.0.0.1:{args.host_port}"
     summaries = []
+    total_calls = len(configs) * len(cvs) * args.runs
+    call_count = 0
     for index, config in enumerate(configs, start=1):
         container_name = f"cv-weight-tune-{os.getpid()}-{index}"
         runs: list[dict[str, Any]] = []
@@ -619,53 +824,79 @@ def main(argv: list[str] | None = None) -> int:
         try:
             start_container(build_compose_command(args, config, container_name), args.project_dir)
             wait_for_health(container_name, base_url, args.start_timeout)
-            for run_index in range(1, args.runs + 1):
-                try:
-                    payload = call_optimize(
-                        base_url,
-                        args.cv_id,
-                        token,
-                        job_description,
-                        args.timeout,
-                    )
-                    detail = collect_metrics(payload)
-                    runs.append({"run": run_index, "ok": True, **detail})
-                    metrics = detail["metrics"]
-                    print(
-                        f"  {run_index}/{args.runs} ic={metrics['optimized_ic']} "
-                        f"var={metrics['optimized_variance_score']} "
-                        f"gate={metrics['is_within_threshold']} "
-                        f"intentos={metrics['writer_attempts']}",
-                    )
-                    if args.verbose:
-                        print(json.dumps(detail, ensure_ascii=False))
-                except OptimizeHTTPError as exc:
-                    if exc.status == 401:
-                        print("ERROR: token inválido o expirado (HTTP 401).", file=sys.stderr)
-                        return 1
-                    runs.append({"run": run_index, "ok": False, "error": str(exc)})
-                    print(f"  {run_index}/{args.runs} ERROR {exc}")
-                except (OSError, RuntimeError, ValueError) as exc:
-                    runs.append({"run": run_index, "ok": False, "error": str(exc)})
-                    print(f"  {run_index}/{args.runs} ERROR {exc}")
+            for cv in cvs:
+                for run_index in range(1, args.runs + 1):
+                    call_count += 1
+                    try:
+                        payload = call_optimize(
+                            base_url, cv.cv_id, token, job_description, args.timeout
+                        )
+                        detail = collect_metrics(payload)
+                        runs.append(
+                            {
+                                "run": run_index,
+                                "ok": True,
+                                "cv_id": cv.cv_id,
+                                "label": cv.label,
+                                **detail,
+                            }
+                        )
+                        metrics = detail["metrics"]
+                        print(
+                            f"  [{call_count}/{total_calls}] {cv.label} "
+                            f"{run_index}/{args.runs} ic={metrics['optimized_ic']} "
+                            f"var={metrics['optimized_variance_score']} "
+                            f"gate={metrics['is_within_threshold']} "
+                            f"intentos={metrics['writer_attempts']}",
+                        )
+                        if args.verbose:
+                            print(json.dumps(detail, ensure_ascii=False))
+                    except OptimizeHTTPError as exc:
+                        if exc.status == 401:
+                            print("ERROR: token inválido o expirado (HTTP 401).", file=sys.stderr)
+                            return 1
+                        runs.append(
+                            {
+                                "run": run_index,
+                                "ok": False,
+                                "cv_id": cv.cv_id,
+                                "label": cv.label,
+                                "error": str(exc),
+                            }
+                        )
+                        print(
+                            f"  [{call_count}/{total_calls}] {cv.label} "
+                            f"{run_index}/{args.runs} ERROR {exc}"
+                        )
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        runs.append(
+                            {
+                                "run": run_index,
+                                "ok": False,
+                                "cv_id": cv.cv_id,
+                                "label": cv.label,
+                                "error": str(exc),
+                            }
+                        )
+                        print(
+                            f"  [{call_count}/{total_calls}] {cv.label} "
+                            f"{run_index}/{args.runs} ERROR {exc}"
+                        )
         except (OSError, RuntimeError) as exc:
-            runs.append({"run": 0, "ok": False, "error": str(exc)})
+            for cv in cvs:
+                runs.append(
+                    {"run": 0, "ok": False, "cv_id": cv.cv_id, "label": cv.label, "error": str(exc)}
+                )
             print(f"  ERROR de arranque: {exc}", file=sys.stderr)
         finally:
             stop_container(container_name)
-        summaries.append(summarize(config, runs, variance_threshold))
+        summaries.append(summarize(config, cvs, runs, variance_threshold))
 
     gates_ranking = rank_by_gates(summaries)
     quality_ranking = rank_quality(summaries)
     print_report(summaries, gates_ranking, quality_ranking)
     write_reports(
-        args,
-        summaries,
-        gates_ranking,
-        quality_ranking,
-        args.runs,
-        variance_threshold,
-        args.cv_id,
+        args, summaries, gates_ranking, quality_ranking, args.runs, variance_threshold, cvs
     )
     return 0 if any(summary.successful for summary in summaries) else 1
 
