@@ -172,9 +172,9 @@ El corpus TF-IDF es la pareja `[CV, oferta]`, con `idf(w) = log((1 + N) / (1 + d
 | Variable | Uso |
 | --- | --- |
 | `MATCH_TARGET_IC` | Umbral de aprobación del IC, escala `0..100` (default `65`). |
-| `MATCH_WEIGHT_NCOS` | Peso de `Ncos` (default `0.60`). |
-| `MATCH_WEIGHT_NTFIDF` | Peso de `Ntfidf` (default `0.35`). |
-| `MATCH_WEIGHT_NEUC` | Peso de `Neuc` (default `0.05`). |
+| `MATCH_WEIGHT_NCOS` | Peso de `Ncos` (default `0.75`). |
+| `MATCH_WEIGHT_NTFIDF` | Peso de `Ntfidf` (default `0.15`). |
+| `MATCH_WEIGHT_NEUC` | Peso de `Neuc` (default `0.10`). |
 | `MATCH_EMBEDDING_MODEL` | Modelo de embeddings (default `text-embedding-3-small`). |
 
 Los pesos deben sumar 1. Antes de generar embeddings y calcular TF-IDF se ofuscan datos personales y atributos demográficos (email, teléfono, fecha de nacimiento, "X años de edad", nacionalidad, foto, etc.); \"5 años de experiencia\" se conserva. Los desgloses `original_per_dimension` y `optimized_per_dimension` siguen siendo un diagnóstico con similitud coseno por dimensión y no influyen en el IC. Se puntúan todas las dimensiones no vacías de la oferta; si el CV no aporta texto para una de ellas, recibe `0.0`. Esto incluye `education`, `certifications` y `projects` cuando la oferta las pide.

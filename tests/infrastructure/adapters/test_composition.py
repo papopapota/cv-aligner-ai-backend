@@ -93,9 +93,9 @@ def test_build_optimize_use_case_wires_the_ic_target(
 ) -> None:
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("MATCH_TARGET_IC", "90")
-    monkeypatch.setenv("MATCH_WEIGHT_NCOS", "0.6")
-    monkeypatch.setenv("MATCH_WEIGHT_NTFIDF", "0.35")
-    monkeypatch.setenv("MATCH_WEIGHT_NEUC", "0.05")
+    monkeypatch.setenv("MATCH_WEIGHT_NCOS", "0.75")
+    monkeypatch.setenv("MATCH_WEIGHT_NTFIDF", "0.15")
+    monkeypatch.setenv("MATCH_WEIGHT_NEUC", "0.10")
     build_optimize_cv_use_case.cache_clear()
 
     captured: dict[str, object] = {}
@@ -126,7 +126,7 @@ def test_build_optimize_use_case_wires_the_ic_target(
     assert captured["ic_target"] == 90.0
     weights = captured["ic_weights"]
     assert isinstance(weights, CompatibilityWeights)
-    assert (weights.ncos, weights.ntfidf, weights.neuc) == (0.6, 0.35, 0.05)
+    assert (weights.ncos, weights.ntfidf, weights.neuc) == (0.75, 0.15, 0.10)
 
 
 def test_build_optimize_use_case_wires_the_vector_store(
