@@ -42,11 +42,11 @@ class WeightConfig:
 
 
 DEFAULT_CONFIGS: tuple[WeightConfig, ...] = (
-    WeightConfig("baseline", 0.60, 0.35, 0.05),
-    WeightConfig("semantic", 0.75, 0.15, 0.10),
-    WeightConfig("balanced", 0.50, 0.40, 0.10),
-    WeightConfig("lexical", 0.40, 0.50, 0.10),
-    WeightConfig("euclidean", 0.45, 0.20, 0.35),
+    WeightConfig("baseline", 0.50, 0.30, 0.20),
+    WeightConfig("semantic", 0.60, 0.30, 0.10),
+    WeightConfig("balanced", 0.40, 0.40, 0.20),
+    WeightConfig("lexical", 0.60, 0.35, 0.05),
+    WeightConfig("euclidean", 0.60, 0.40, 0.0),
 )
 
 

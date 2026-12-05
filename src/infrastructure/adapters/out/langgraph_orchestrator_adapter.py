@@ -667,10 +667,16 @@ class LangGraphOrchestratorAdapter(WorkflowOrchestratorPort):
             self._ic_target,
         )
         lexical_rule = (
-            "Regla de redacción: usa [Verbo] + [Keyword exacta del JD] + "
-            "[Contexto/Resultado] solo cuando la keyword aparezca en el CV "
-            "original o en el contexto RAG del CV. No inventes años de "
-            "experiencia, certificaciones ni herramientas.\n"
+            "Regla de redacción: en experience y projects, transforma "
+            "responsabilidades en logros cuantificables con el formato "
+            "[Verbo] + [Keyword exacta del JD] + "
+            "[Contexto/Resultado/Impacto medible]. Incluye métricas o "
+            "indicadores numéricos (%, cantidades, tiempos, escala, usuarios, "
+            "etc.) solo cuando estén respaldados por el CV original o el "
+            "contexto RAG del CV. No inventes años de experiencia, "
+            "certificaciones, herramientas, cifras, porcentajes ni métricas; "
+            "si no hay evidencia numérica, describe el impacto de forma "
+            "concreta y verificable sin fabricar números.\n"
         )
         if not state.optimized_text:
             return (
