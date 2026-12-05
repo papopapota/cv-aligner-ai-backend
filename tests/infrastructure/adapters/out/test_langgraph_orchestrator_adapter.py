@@ -638,7 +638,14 @@ def test_writer_prompt_forbids_unsupported_lexical_inventions() -> None:
     )
 
     assert "[Verbo] + [Keyword exacta del JD]" in prompt
-    assert "No inventes años de experiencia, certificaciones ni herramientas" in prompt
+    assert "logros cuantificables" in prompt.lower()
+    assert "experience y projects" in prompt.lower()
+    assert "impacto medible" in prompt.lower()
+    assert "no inventes" in prompt.lower()
+    assert "cifras" in prompt.lower()
+    assert "porcentajes" in prompt.lower()
+    assert "métricas" in prompt.lower()
+    assert "sin fabricar números" in prompt.lower()
 
 
 def test_prefers_higher_ic_among_variance_valid_attempts() -> None:

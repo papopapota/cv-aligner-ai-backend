@@ -216,4 +216,30 @@ async def test_auditor_prompt_separates_factual_drift_from_gap() -> None:
         "unbridgeable_gaps",
     ):
         assert f'"{key}"' in system
+    assert "métricas" in system.lower()
+    assert "cifras" in system.lower()
     assert "No pidas al writer que cubra unbridgeable_gaps" in system
+    assert "ni métricas" in system.lower()
+
+
+async def test_writer_prompt_demands_quantifiable_achievements_without_invention() -> (
+    None
+):
+    adapter, captured = _build_adapter(
+        lambda request: httpx2.Response(
+            200,
+            json=_completion_response("answer"),
+        )
+    )
+
+    await adapter.complete(AgentRole.WRITER, "input text")
+
+    system = json.loads(captured[0].content)["messages"][0]["content"]
+    assert "logros cuantificables" in system.lower()
+    assert "experience y projects" in system.lower()
+    assert "[Verbo] + [Keyword exacta del JD]" in system
+    assert "impacto medible" in system.lower()
+    assert "no inventes" in system.lower()
+    assert "cifras" in system.lower()
+    assert "porcentajes" in system.lower()
+    assert "métricas" in system.lower()

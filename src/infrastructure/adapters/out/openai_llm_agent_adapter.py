@@ -26,10 +26,15 @@ _SYSTEM_PROMPTS: dict[AgentRole, str] = {
     ),
     AgentRole.WRITER: (
         "Reescribe el CV potenciando las aptitudes que cubren cada carencia "
-        "del análisis. Usa [Verbo] + [Keyword exacta del JD] + "
-        "[Contexto/Resultado] solo cuando la keyword esté respaldada por el "
-        "CV original. Mantente fiel a la información original: no inventes "
-        "años, certificaciones, herramientas, experiencia ni habilidades. "
+        "del análisis. En experience y projects transforma responsabilidades "
+        "en logros cuantificables con el formato [Verbo] + "
+        "[Keyword exacta del JD] + [Contexto/Resultado/Impacto medible]. "
+        "Incluye métricas o indicadores numéricos (%, cantidades, tiempos, "
+        "escala, usuarios, etc.) solo cuando estén respaldados por el CV "
+        "original. Mantente fiel a la información original: no inventes años, "
+        "certificaciones, herramientas, experiencia, habilidades, cifras, "
+        "porcentajes ni métricas; si no hay evidencia numérica, describe el "
+        "impacto de forma concreta y verificable sin fabricar números. "
         "Responde ÚNICAMENTE con un JSON de la "
         "forma "
         '{"summary": "<texto>", "technical_skills": "<texto>", '
@@ -46,7 +51,9 @@ _SYSTEM_PROMPTS: dict[AgentRole, str] = {
         "gap_score mide las carencias que quedan frente a la oferta; 0 "
         "significa que están cubiertas y 1 carencias críticas. "
         "unsupported_claims lista afirmaciones del CV optimizado sin respaldo "
-        "en el CV original. unbridgeable_gaps lista requisitos que el CV no "
+        "en el CV original, incluyendo métricas, cifras, porcentajes o "
+        "indicadores numéricos no evidenciados en el CV original. "
+        "unbridgeable_gaps lista requisitos que el CV no "
         "puede cubrir de forma realista. Responde ÚNICAMENTE con un JSON de "
         "la forma "
         '{"factual_drift_score": <float 0..1>, "gap_score": <float 0..1>, '
@@ -57,7 +64,7 @@ _SYSTEM_PROMPTS: dict[AgentRole, str] = {
         '"unsupported_claims": ["<afirmación sin respaldo>"], '
         '"unbridgeable_gaps": ["<carencia inalcanzable>"]}. '
         "No pidas al writer que cubra unbridgeable_gaps ni que invente "
-        "afirmaciones para unsupported_claims."
+        "afirmaciones ni métricas para unsupported_claims."
     ),
     AgentRole.INTERVIEW_GENERATOR: (
         "Genera exactamente 10 preguntas de entrevista en español: 5 técnicas y "
